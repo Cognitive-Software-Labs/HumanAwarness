@@ -124,7 +124,33 @@ Not seen at all, the value settles back at 0.5 with confidence 0.
   message. The state of a lost person keeps decaying toward "don't know"
   and carries on when ReID brings the same `track_id` back. An ID missing
   from a message has been forgotten (gallery timeout) or merged, so its
-  state is dropped.
+  state is dropped (a merged one only after its evidence has moved, below).
+- **A merge moves the young ID's evidence by replaying it (requirement
+  AW-7, 2026-11-30).** When `human_tracking` reconciles a just-created
+  track into an older lost identity, it lists the young ID in the
+  survivor's `merged_track_ids`. `AwarenessAggregator.merge(young,
+  survivor)` rewinds the survivor to its state just before the young
+  track's first observation, then replays both tracks' observations since
+  then in stamp order as one track. The result is exactly what one
+  continuous identity would have given (tested to float precision), so
+  the young track's looks count with the same rise, hold and fade rules
+  as any others, without a separate "how to combine two states" rule.
+  Alternatives rejected: taking the higher value (invents nothing but
+  ignores the survivor's decay timing) or a confidence-weighted average
+  (mixes two different moments in time).
+  - To rewind, each track keeps its observations (stamp, cue, state after)
+    for the last `merge_history_s` (5 s), plus the newest older one. At
+    10-30 fps that is 50-150 small entries per person.
+  - A young track older than `merge_history_s` at merge time can only
+    replay its last `merge_history_s`. The tracker reconciles only within
+    `reconcile_window_s` (1.5 s) of a track's creation, so with the
+    defaults this doesn't happen.
+  - `merged_track_ids` is listed on every message while the survivor
+    lives, not only on the merge frame, so a dropped message doesn't lose
+    the merge. `merge` is one-shot: once the young ID's state is moved,
+    later listings do nothing.
+  - Merges are applied before the frame's own cues, so the frame extends
+    the replayed history.
 - **Extends `PersonDetection` again rather than adding a message type**,
   as every stage so far has: `awareness_value` / `awareness_confidence`,
   with message defaults 0.5 / 0 so a detection that never went through
@@ -183,12 +209,16 @@ validation" numbers below were measured with the old 8 s / no-delay values.
     value. A consumer should ignore the value below some confidence (the
     design doc's `min_confidence` = 0.3).
   - Untracked detections (`track_id = -1`) pass through at 0.5 / 0.
+- reads `merged_track_ids` from `human_tracking` (passed through unchanged
+  by head pose and gaze) to move a merged-away ID's evidence onto its
+  surviving identity, logging "Track N was merged into M" once per merge.
 
 `scripts/test_tracking_head_pose_and_gaze_on_video.py` draws each visible
 person's value, confidence and a bar ("aware 0.82 conf 0.61"), and adds
 `awareness_value`/`awareness_confidence` to every `--export-jsonl` row. It
 builds the same cue the adapter does, so script and node agree (checked,
-see below).
+see below). It applies merges from `Tracker.merged_ids` the same way the
+node does; `--no-awareness-merge` turns that off for comparison.
 
 ## Parameters (`AwarenessAggregator` / `awareness_node`, `config/human_awareness.yaml`)
 
@@ -202,6 +232,7 @@ see below).
 | `confidence_time_s` | 2.0 | new: time constant of the confidence build-up while a cue holds, at weight 1 (head pose: 4 s) |
 | `weight_iris` | 1.0 | design doc's `fusion_weights`, iris source |
 | `weight_head` | 0.5 | design doc's `fusion_weights`, head-pose source |
+| `merge_history_s` | 5.0 | new: how far back observations are kept so a merge can replay them; must cover `reconcile_window_s` plus confirmation |
 
 The two new time constants are picked, not fitted. `rise_time_s` caps
 what one false-positive frame can do (at 30 fps, +0.016 from 0.5, +0.025
@@ -246,6 +277,32 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
     is identical row for row to the script before this change (2001 rows),
     and scoring still gives precision 0.83 / recall 0.86 / 105 false
     positives.
+- **Merges (AW-7, 2026-11-30).** Unit tests check that a merge equals
+  one continuous identity to float precision, before and after the merge.
+  Over ROS, synthetic messages (id 1 seen, lost 4 s, its return tracked as
+  id 2 for 1.5 s, then `merged_track_ids=[2]` on id 1) gave
+  node-vs-continuous-identity differences ≤ 3e-8 over 30 post-merge
+  frames. The merge was logged once, although listed in every message.
+  The full-chain script ran on all 11 clips (the four 2026-10 WhatsApp
+  clips, whatsapp_1117_01-07), with and without `--no-awareness-merge`:
+  - 11 merges in 7 clips; none in 1010a, 1117_04, 1117_06, 1117_07.
+    Everything except the awareness fields is identical row for row, so
+    gaze scoring is unchanged.
+  - Where the young track had real evidence, the survivor gains it:
+    1017 track 5 → 4 (27 frames) gives 0.865 vs 0.730 at the merge frame,
+    up to +0.135 afterwards. 1010b 2 → 1: +0.029 at the merge, up to
+    +0.100 later, because the young track's sighting restarts the 4 s
+    hold. 1117_01 6 → 3: +0.055. 1117_02 6 → 4: +0.046.
+  - Young tracks that only saw "not looking" lower the survivor slightly
+    (1017 6 → 2: -0.002). That evidence is transferred too.
+  - A chain (1117_02: 7 → 6 at frame 138, then 6 → 4 at frame 141) ends
+    with all three tracks' evidence on 4.
+  - 1-2-frame young tracks (5 of the 11) change ≤ 0.002.
+  - The 1017 5 → 4 merge was checked by eye (frames 300/400/420): the same
+    person leaves at the right edge and comes back. A false
+    reconciliation merge would move another person's evidence along with
+    the identity; awareness can't detect that and inherits the tracker's
+    false-merge rate (human_tracking.md).
 - **Iris weighting is untested on real footage.** The clip has only 11
   iris-sourced frames (tracks 1 and 4). All 10 that are labeled are labeled
   "looking", yet all 11 came out `sees_robot=False`: yaw alone puts them
@@ -286,12 +343,6 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
   moment per person) would allow an actual score.
 - **Iris vs head weight** has no real-footage support either way (see
   "Empirical validation").
-- **Reconciliation merges lose up to `reconcile_window_s` (1.5 s) of
-  evidence.** When `human_tracking` folds a just-created track into an
-  older lost identity, the young ID disappears and its state is pruned;
-  the old ID carries on with its own decayed state. The tracker records
-  merges (`Tracker.merged_ids`, kept while the surviving id lives) but doesn't publish them, so the node
-  can't transfer the young ID's evidence.
 - **Not run against a live camera or the full ROS chain** (perception →
   tracking → head pose → gaze → awareness), the same gap every other
   package notes. The node is verified on replayed real-clip cues; the

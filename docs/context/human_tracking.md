@@ -43,6 +43,13 @@ entirely and the reclaimed identity takes its place; a `track_id` a
 caller already saw published can therefore be superseded by an older one
 within that window.
 
+Such merges are published: every `PersonDetection` carries
+`merged_track_ids`, the young IDs folded into that identity (from
+`Tracker.merged_ids`, kept while the surviving identity lives). It is
+listed on every message, not only the merge frame, so a consumer that keeps
+per-ID state (`human_awareness`) can move the young ID's state onto the
+survivor even if it missed a message.
+
 ## Design decisions
 
 - **Containment-based duplicate-detection suppression** (`suppress_contained_

@@ -27,10 +27,17 @@ a frame or two doesn't break a run of evidence, a long one doesn't stretch
 it. Every step is the exact solution for constant evidence over its
 interval, so the result doesn't depend on the frame rate or on how often
 `observe` is called.
+
+When the tracker folds a short-lived track into an older identity (it was
+the same person all along), `merge` replays the young track's recent
+observations onto the older one from where they diverged, so the result is
+what one continuous identity would have given: the young track's evidence
+is transferred, not lost.
 """
 
 import math
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 
 # human_gaze's `gaze_source` values (PersonDetection.msg): which signal produced `sees_robot`.
 SOURCE_IRIS = "iris"
@@ -61,6 +68,13 @@ class _TrackState:
     last_sighting_s: float | None = None  # end of the latest stretch with a held sees_robot cue
 
 
+@dataclass(frozen=True)
+class _Observation:
+    stamp_s: float
+    cue: AwarenessCue | None
+    state_after: _TrackState  # copy of the state right after this observation
+
+
 class AwarenessAggregator:
     def __init__(
         self,
@@ -72,16 +86,21 @@ class AwarenessAggregator:
         weight_iris: float = 1.0,
         weight_head: float = 0.5,
         init_value: float = 0.5,
+        merge_history_s: float = 5.0,
     ):
         """`tau_s`, `cue_max_age_s` and `init_value` are the design doc's
         `tau_awareness_s`, `cue_max_age_s` and `init_value`; `weight_*` stand
         in for its `fusion_weights` file. `forget_delay_s`, `rise_time_s` and
-        `confidence_time_s` are new here (docs/context/awareness.md)."""
+        `confidence_time_s` are new here (docs/context/awareness.md).
+        `merge_history_s` is how far back each track's observations are kept
+        for `merge`; it must cover the longest a young track can live before
+        the tracker merges it (`reconcile_window_s` plus confirmation)."""
         for name, v in (
             ("tau_s", tau_s),
             ("cue_max_age_s", cue_max_age_s),
             ("rise_time_s", rise_time_s),
             ("confidence_time_s", confidence_time_s),
+            ("merge_history_s", merge_history_s),
         ):
             if v <= 0.0:
                 raise ValueError(f"{name} must be > 0, got {v}")
@@ -98,8 +117,10 @@ class AwarenessAggregator:
         self.rise_time_s = rise_time_s
         self.confidence_time_s = confidence_time_s
         self.init_value = init_value
+        self.merge_history_s = merge_history_s
         self._weights = {SOURCE_IRIS: weight_iris, SOURCE_HEAD: weight_head}
         self._states: dict[int, _TrackState] = {}
+        self._history: dict[int, deque[_Observation]] = {}
 
     def observe(self, track_id: int, stamp_s: float, cue: AwarenessCue | None) -> AwarenessEstimate:
         """Advances `track_id` to `stamp_s`, then records `cue`, which holds
@@ -113,6 +134,7 @@ class AwarenessAggregator:
         if state is None:
             state = _TrackState(self.init_value, 0.0, stamp_s)
             self._states[track_id] = state
+            self._history[track_id] = deque()
         elif stamp_s < state.stamp_s:
             return AwarenessEstimate(state.value, state.confidence)
         else:
@@ -120,7 +142,48 @@ class AwarenessAggregator:
         if cue is not None:
             state.cue = cue
             state.cue_stamp_s = stamp_s
+        self._record(track_id, stamp_s, cue, state)
         return AwarenessEstimate(state.value, state.confidence)
+
+    def merge(self, young_id: int, survivor_id: int) -> bool:
+        """`young_id` turned out to be `survivor_id` all along (the tracker
+        folded a short-lived track into an older identity). Rewinds the
+        survivor to just before the young track's first observation and
+        replays both tracks' observations since then, in stamp order, as one
+        track; `young_id`'s state is then dropped. Returns False (and changes
+        nothing) if `young_id` has no state, e.g. it was already merged.
+
+        If the young track is older than `merge_history_s`, only its last
+        `merge_history_s` of observations can be replayed."""
+        if young_id == survivor_id or young_id not in self._states:
+            return False
+        young = self._states.pop(young_id)
+        young_history = self._history.pop(young_id)
+        if survivor_id not in self._states:
+            # Nothing known about the older identity: it simply continues
+            # from the young track's state.
+            self._states[survivor_id] = young
+            self._history[survivor_id] = young_history
+            return True
+
+        start_s = young_history[0].stamp_s
+        survivor_history = self._history[survivor_id]
+        kept = [obs for obs in survivor_history if obs.stamp_s < start_s]
+        if kept:
+            base = replace(kept[-1].state_after)
+        else:
+            # The survivor's kept observations don't reach back that far
+            # (it appeared after the young track did): replay all of them.
+            base = _TrackState(self.init_value, 0.0, start_s)
+        replay = [obs for obs in survivor_history if obs.stamp_s >= start_s] + list(young_history)
+        # At equal stamps a real cue goes last, so it is the one left held.
+        replay.sort(key=lambda obs: (obs.stamp_s, obs.cue is not None))
+
+        self._states[survivor_id] = base
+        self._history[survivor_id] = deque(kept)
+        for obs in replay:
+            self.observe(survivor_id, obs.stamp_s, obs.cue)
+        return True
 
     def get(self, track_id: int) -> AwarenessEstimate | None:
         state = self._states.get(track_id)
@@ -133,9 +196,21 @@ class AwarenessAggregator:
         keep = set(track_ids)
         for track_id in [t for t in self._states if t not in keep]:
             del self._states[track_id]
+            del self._history[track_id]
 
     def reset(self) -> None:
         self._states.clear()
+        self._history.clear()
+
+    def _record(self, track_id: int, stamp_s: float, cue: AwarenessCue | None, state: _TrackState) -> None:
+        """Keeps the observations of the last `merge_history_s`, plus the
+        newest one older than that, so `merge` always has a state to rewind
+        to from anywhere inside the window."""
+        history = self._history[track_id]
+        history.append(_Observation(stamp_s, cue, replace(state)))
+        cutoff = stamp_s - self.merge_history_s
+        while len(history) >= 2 and history[1].stamp_s <= cutoff:
+            history.popleft()
 
     def _advance(self, state: _TrackState, stamp_s: float) -> None:
         t = state.stamp_s
