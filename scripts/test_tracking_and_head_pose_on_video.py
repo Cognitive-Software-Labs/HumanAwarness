@@ -47,13 +47,14 @@ from human_gaze.camera_model import (
     CameraRobotOffset,
     intrinsics_from_hfov,
     person_position_camera_frame,
+    pixel_ray_camera_frame,
+    ray_frame_to_camera_frame,
     robot_center_camera_frame,
 )
 from human_gaze.distance_estimator import estimate_distance_m
-from human_gaze.gaze_estimator import gaze_yaw_pitch_to_vector
 from human_gaze.geometric_decision import evaluate as evaluate_geometric
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg, bearing_deg, yaw_pitch_to_vector
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 from human_tracking.reid_embedder import ReIDEmbedder
 from human_tracking.track import ACTIVE, LOST_KALMAN
@@ -109,8 +110,9 @@ def main():
         "--aware-threshold-deg",
         type=float,
         default=45.0,
-        help="|gaze_robot_deg| at or under this is labeled 'LOOKING AT ROBOT' whenever the phase-2 "
-        "geometric decision below has no distance estimate to work with this frame - a provisional "
+        help="gaze_robot_deg (the 3D angle to the camera) at or under this is labeled 'LOOKING AT "
+        "ROBOT' whenever the phase-2 geometric decision below has no distance estimate to work with "
+        "this frame - a provisional "
         "demo threshold, not a validated awareness decision (see docs/context/head_pose.md)",
     )
     parser.add_argument(
@@ -245,7 +247,7 @@ def main():
                         "bbox": [x1, y1, x2, y2], "head_pose_valid": False,
                         "head_yaw_deg": None, "head_pitch_deg": None, "bearing_deg": None,
                         "head_only_gaze_robot_deg": None, "gaze_robot_deg": None, "gaze_source": None,
-                        "iris_fixating": False, "distance_m": None,
+                        "iris_fixating": False, "distance_m": None, "theta_to_robot_deg": None,
                         "sees_robot": False, "direct_contact": False,
                         "iris_offset": None, "eyes_averted": False, "is_looking": False,
                     }) + "\n")
@@ -254,7 +256,7 @@ def main():
             tracked_pose_frames += 1
             pitch, yaw, _roll = pose
             bearing = bearing_deg((x1 + x2) / 2.0, width, args.camera_hfov_deg)
-            gaze = gaze_robot_deg(yaw, bearing)
+            gaze = angle_to_camera_deg(yaw, pitch)
 
             # Phase-2 geometric decision, straight off head pose - no iris/
             # MediaPipe (see test_tracking_head_pose_and_gaze_on_video.py for
@@ -276,7 +278,9 @@ def main():
                     person_position_camera_frame(ref_pixel[0], ref_pixel[1], distance_m, distance_method, intrinsics)
                     if distance_m is not None else None
                 )
-                gaze_vector = gaze_yaw_pitch_to_vector(yaw, pitch)
+                gaze_vector = ray_frame_to_camera_frame(
+                    yaw_pitch_to_vector(yaw, pitch), pixel_ray_camera_frame(ref_pixel[0], ref_pixel[1], intrinsics)
+                )
                 geometric = evaluate_geometric(
                     gaze_vector, person_position, robot_center, distance_method, source="head",
                     robot_radius_m=args.robot_radius_m, theta_contact_deg=args.theta_contact_deg,
@@ -286,7 +290,7 @@ def main():
             sees_robot = geometric is not None and geometric.sees_robot
             direct_contact = geometric is not None and geometric.direct_contact
             has_geometric = geometric is not None and geometric.distance_m is not None
-            is_looking = sees_robot if has_geometric else abs(gaze) <= args.aware_threshold_deg
+            is_looking = sees_robot if has_geometric else gaze <= args.aware_threshold_deg
             if is_looking:
                 looking_frames += 1
             if sees_robot:
@@ -309,6 +313,7 @@ def main():
                     "head_yaw_deg": yaw, "head_pitch_deg": pitch, "bearing_deg": bearing,
                     "head_only_gaze_robot_deg": gaze, "gaze_robot_deg": gaze, "gaze_source": "head",
                     "iris_fixating": False, "distance_m": distance_m,
+                    "theta_to_robot_deg": geometric.theta_to_robot_deg if geometric is not None else None,
                     "sees_robot": sees_robot, "direct_contact": direct_contact,
                     "iris_offset": None, "eyes_averted": False, "is_looking": is_looking,
                 }) + "\n")
@@ -324,7 +329,7 @@ def main():
     print(f"Track-frames with a valid head pose: {tracked_pose_frames}")
     print(
         f"Labeled 'LOOKING AT ROBOT' (phase-2 sees_robot when a distance estimate was available, "
-        f"else the flat phase-1 |gaze| <= {args.aware_threshold_deg}deg fallback): {looking_frames}"
+        f"else the flat phase-1 gaze_robot_deg <= {args.aware_threshold_deg}deg fallback): {looking_frames}"
     )
     print(f"sees_robot: {sees_robot_frames}, direct_contact: {direct_contact_frames}")
     print(f"-> {out_path}")

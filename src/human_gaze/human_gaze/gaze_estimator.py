@@ -1,6 +1,9 @@
-"""Extracts gaze yaw/pitch (degrees, camera-frame) from a face crop via
-MobileGaze (mobileone_s0, Gaze360-trained) - see human_gaze/mobileone_gaze.py
-for the vendored architecture.
+"""Extracts gaze yaw/pitch (degrees) from a face crop via MobileGaze
+(mobileone_s0, Gaze360-trained) - see human_gaze/mobileone_gaze.py for the
+vendored architecture. Like head pose, the angles are read from a face crop
+alone, so they are relative to the camera-to-head ray, not the optical axis
+(`human_head_pose.geometry`, whose `yaw_pitch_to_vector` reproduces the
+upstream repo's own `gaze_to_3d` convention).
 
 Weights: downloaded from the upstream repo's GitHub release
 (github.com/yakhyo/gaze-estimation), cached locally on first use, same
@@ -50,24 +53,6 @@ def _resize_short_side(rgb: np.ndarray, target: int) -> np.ndarray:
     scale = target / min(h, w)
     new_h, new_w = max(1, round(h * scale)), max(1, round(w * scale))
     return cv2.resize(rgb, (new_w, new_h))
-
-
-def gaze_yaw_pitch_to_vector(yaw_deg: float, pitch_deg: float) -> np.ndarray:
-    """Yaw/pitch (degrees) -> unit 3D gaze vector, camera optical frame
-    (+x right, +y down, +z forward) - same sign convention as the upstream
-    repo's own `gaze_to_3d` (utils/helpers.py), reproduced here rather than
-    re-derived to avoid silently picking a different (wrong) convention.
-
-    Unused by the current flat-angle pipeline - kept for the phase-2
-    geometric decision rule (docs/context/gaze.md), which needs an actual
-    3D gaze vector rather than a yaw angle to test against a distance-based
-    visual cone."""
-    yaw = np.radians(yaw_deg)
-    pitch = np.radians(pitch_deg)
-    return np.array(
-        [-np.cos(pitch) * np.sin(yaw), -np.sin(pitch), -np.cos(pitch) * np.cos(yaw)],
-        dtype=np.float64,
-    )
 
 
 class GazeEstimator:

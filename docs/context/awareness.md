@@ -255,7 +255,12 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
   pull awareness toward 0 instead of 0.25, but the largest effect anywhere
   is -0.004 against treating them as head-only frames. Too few frames to
   tune on, but iris `sees_robot` looks strict on this footage, which
-  matters to the gaze stage more than to this one.
+  matters to the gaze stage more than to this one. Update 2026-11-30: that
+  strictness was the gaze stage reading MobileGaze's ray-relative angles
+  as optical-frame ones. With the 3D angle fixed (`gaze.md`, "Empirical
+  validation: 3D angle to the robot") all 11 read 3-7° from the robot and
+  pass `sees_robot`; the clip now scores precision 0.855 / recall 0.905 /
+  91 false positives.
 - **Under ROS**: the node, started with
   `ros2 launch human_awareness human_awareness.launch.py` (yaml loaded,
   checked with `ros2 param get`), was fed the clip's export as

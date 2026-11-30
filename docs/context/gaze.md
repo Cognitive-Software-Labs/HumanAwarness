@@ -154,12 +154,40 @@ frame, MobileGaze decides *what angle* if so.
   doc's own framing ("privire - cap peste asta -> privirea se arunca" -
   thrown away, not down-weighted) and avoids inventing an untested blending
   rule where the doc specifies a hard switch.
-- **`gaze_robot_deg` itself is kept as a 2D, yaw-only correction**
-  (`gaze_yaw_deg - bearing_deg`, mirroring `human_head_pose.geometry`'s own
-  simplification exactly, not re-litigated here) - the real 3D treatment
-  lives entirely in the phase-2 geometric decision below (`sees_robot`/
-  `direct_contact`), not retrofitted into this field, so existing consumers
-  of `gaze_robot_deg` see no behavior change from phase 2's addition.
+- **The `max_eye_head_deg` plausibility check stays horizontal (yaw
+  only).** It decides which source feeds the 3D angle, not whether the
+  person faces the robot. Checked whether it should be 3D (2026-11-30): on
+  all 51 fixating iris readings across four clips (40 on `whatsapp_1010`
+  18.25.26, 11 on `whatsapp_1017`, none on the other two 18.x clips) the
+  yaw disagreement tops out at 11.7° and the 3D one at 13.1°, so a 3D
+  check at 30° decides exactly the same. MobileGaze's pitch sits a median
+  6° above 6DRepNet360's on those frames (10th-90th percentile -5..+12°),
+  so a 3D check would spend part of the 30° on disagreement between the
+  two models' pitch rather than on eye rotation. Revisit with footage where
+  readings come near the limit.
+- **Every "facing the robot" angle is a true 3D angle, from yaw and pitch
+  (2026-11-30, requirement AW-10).** MobileGaze's yaw/pitch, like head
+  pose's, come from a face crop alone, so they are relative to the
+  camera-to-head ray (see `head_pose.md`, "Ray-relative, not
+  axis-relative"). `fusion.fuse` picks the source (iris or head) and
+  returns its yaw *and* pitch, and `gaze_robot_deg` is that direction's
+  unsigned 3D angle to the camera (`human_head_pose.geometry.
+  angle_to_camera_deg`), 0..180. The phase-2 decision takes the same
+  yaw/pitch, rotates them out of the ray frame into the optical frame
+  (`camera_model.ray_frame_to_camera_frame`, using the reference pixel's
+  ray) and measures the angle to the robot's centre (`theta_to_robot_deg`).
+  With all `camera_offset_*` zero the two angles are equal. So: with a
+  distance estimate, the decision is the cone test on the angle to the
+  robot's centre; without one, consumers fall back to a flat threshold on
+  the angle to the camera (`aware_threshold_deg`, 45). Before this,
+  `gaze_robot_deg` was `yaw - bearing_deg`, signed and pitch-blind, and the
+  phase-2 vector was taken as already being in the optical frame - see
+  "Empirical validation: 3D angle to the robot" for what changed.
+  The field kept its name and type (float32) rather than getting a new one:
+  no consumer used its sign (all thresholded `abs(...)`), and two "facing"
+  angles side by side would invite deciding on the wrong one.
+  `human_visualization.adapters.is_looking` keeps its `abs` so recordings
+  from before still read the same.
 - **LOST tracks get no gaze, whatever head pose they arrive with.** Like
   `head_pose_node`, `gaze_node` only processes ACTIVE tracks and untracked
   detections (`state == ""`). A `LOST_KALMAN`/`LOST_GALLERY` track carries
@@ -187,12 +215,12 @@ is all project-owned geometry:
   derives focal length from `camera_hfov_deg` + image size - the same
   approximation `bearing_deg` already makes, extended to give a focal
   length in pixels, not just an angle-per-pixel-column. `pixel_ray_camera_
-  frame` back-projects a pixel into a 3D unit ray, in the *same*
-  camera-optical-frame convention (`+x` right, `+y` down, `+z` forward)
-  `gaze_estimator.gaze_yaw_pitch_to_vector` already uses - chosen
-  deliberately so the two are directly comparable with a plain dot product,
-  no extra frame conversion needed between "which way the person is
-  looking" and "where the robot actually is from them."
+  frame` back-projects a pixel into a 3D unit ray in the camera optical
+  frame (`+x` right, `+y` down, `+z` forward). `ray_frame_to_camera_frame`
+  takes a direction given relative to that ray (head pose / MobileGaze
+  yaw-pitch via `human_head_pose.geometry.yaw_pitch_to_vector`) into the
+  optical frame: the ray frame is the camera panned then tilted to look
+  straight at the head, x kept level, no roll about the ray.
 - **`distance_estimator.py`**: the design doc's own three-tier fallback
   (its "PARAMETRI · GEOMETRIE + TRAIECTORIE" slide), cascading by what's
   actually visible this frame: ground-plane projection from an ankle
@@ -257,8 +285,10 @@ is all project-owned geometry:
   (`_evaluate_geometric` in `gaze_pipeline.py`) - picked straight from
   keypoints, not from the MediaPipe/head-crop pipeline, specifically so the
   geometric decision still runs on frames where iris gating failed outright
-  (the flat `gaze_robot_deg` already does this; phase 2 matches that
-  behavior rather than silently narrowing coverage).
+  (`gaze_robot_deg` already does this; phase 2 matches that behavior
+  rather than silently narrowing coverage). The same pixel's ray is what
+  the gaze vector is rotated by, out of the head's ray frame and into the
+  optical frame, before it's compared with the robot's centre.
 - **Gaze vector uses real pitch, not an assumed zero.** `head_pitch_deg` is
   threaded through from B1 (previously computed but discarded everywhere -
   `_pitch, yaw, _roll = pose`); iris pitch is now smoothed with its own One
@@ -300,9 +330,10 @@ need fixation-level precision, so it's done separately:
   sets `eyes_averted` and forces the geometric `sees_robot`/`direct_contact`
   to False (`dataclasses.replace`, so `gaze_node` publishes the vetoed
   decision with no message change). Since 2026-11-16 this applies to
-  iris-sourced frames too (see "Veto on iris-sourced frames" below). `gaze_robot_deg` (the
-  angle) is never touched; a consumer that thresholds that angle itself
-  doesn't get the veto.
+  iris-sourced frames too (see "Veto on iris-sourced frames" below).
+  `gaze_robot_deg` (the angle) is never touched; a consumer that thresholds
+  that angle itself has to check `eyes_averted` too (the video script's
+  flat fallback does).
 
 Choices, each from the same labeled data (iris landmarks recorded on every
 labeled frame where MediaPipe found a face - 893 of them):
@@ -311,7 +342,9 @@ labeled frame where MediaPipe found a face - 893 of them):
   The slope fitted against `yaw - bearing` came out ~0 and vetoed no more
   than no correction at all (207 vs 211 of 317 false positives at the same
   threshold); raw yaw vetoed 246. Consistent with 6DRepNet360 reading yaw
-  from the face's appearance, i.e. relative to the viewing ray. The slope's
+  from the face's appearance, i.e. relative to the viewing ray - the same
+  finding the 3D angles were later built on (`head_pose.md`, "Ray-relative,
+  not axis-relative"), so the veto stays on raw yaw. The slope's
   sign is tied to `HeadPoseEstimator`'s yaw sign and the image-left-to-right
   corner ordering; `head_pose_node` passes that yaw through unchanged.
 - **Centre fixed at 0.5, only the slope fitted** (0.0027 per degree). A
@@ -375,12 +408,13 @@ extensions):
 - `gaze_source` (string): `"head"` or `"iris"` - which signal actually
   produced `gaze_robot_deg` this frame.
 - `iris_yaw_deg` (float32): the fixation-confirmed, One-Euro-filtered iris
-  yaw - raw, *not* bearing-corrected (unlike `gaze_robot_deg` itself) - 0
-  if not currently fixating.
-- `gaze_robot_deg` (reused, now fused): unchanged in meaning (~0 = facing
-  the robot) but now sourced from iris whenever `gaze_source` is `"iris"`,
-  head-only otherwise - the same field downstream awareness-scoring logic
-  already expects to read, now a better estimate when it can be.
+  yaw, relative to the viewing ray like `head_yaw_deg` - 0 if not
+  currently fixating.
+- `gaze_robot_deg` (reused, now fused): the unsigned 3D angle, 0..180,
+  between the fused direction (iris whenever `gaze_source` is `"iris"`,
+  head otherwise) and the direction from the head to the camera, from yaw
+  and pitch. Not bearing-subtracted (see "Every 'facing the robot' angle is
+  a true 3D angle" above).
 - `distance_m` (float32) / `distance_method` (string): phase 2's estimated
   distance from the **person to the robot** (not to the camera - these
   differ once `config/robot_rig.yaml`'s `camera_offset_*` is nonzero) and
@@ -388,9 +422,10 @@ extensions):
   (`"ground_plane"`/`"shoulder_width"`/`"height"`/`"none"`) - 0/`"none"` if
   no reference pixel was even available this frame.
 - `theta_to_robot_deg` (float32): the real 3D angle between the person's
-  gaze vector and the true direction to the robot - the phase-2 analogue of
-  `gaze_robot_deg`, but not bearing-subtracted (it's already a true angle,
-  not a yaw-vs-bearing difference).
+  gaze vector (rotated from the head's ray frame into the optical frame)
+  and the true direction from the person to the robot's centre - the
+  phase-2 counterpart of `gaze_robot_deg`, equal to it when all
+  `camera_offset_*` are zero.
 - `gaze_gate_reason` (string), `iris_offset` (float32, -1 = no face
   landmarks) and `eyes_averted` (bool), added 2026-11-16 for debugging live
   runs (`docs/context/run_recorder.md`): why the iris path did or didn't
@@ -631,14 +666,16 @@ extensions):
     and weighting it lower made awareness worse on the side-on clip (29%
     of frames falsely aware vs 2%). A separate horizontal/vertical limit
     only tied the single 3D cone (F1 0.88 vs 0.89).
-  - **Measured angles here are inflated by the camera model, not just head
+  - **Measured angles here were inflated by the camera model, not just head
     pose noise.** Truly-looking frames read ~10-40 degrees "above" the
-    robot (phone video processed with the robot rig's 70-degree HFOV and
-    1.2m camera height; people look down with their eyes, not their head),
-    which is why almost nothing measures under 20 degrees even when looking.
-    On the R1 with its real calibration angles should read smaller, so 35
-    may prove generous there - re-check against a labeled run recorder
-    session.
+    robot, so almost nothing measured under 20 degrees even when looking.
+    Most of that was the frame error fixed on 2026-11-30 (head pitch is
+    ray-relative and was read as optical-frame; faces sit 10-40° above the
+    optical axis in this portrait footage): truly-looking frames now read a
+    median 16.5° (quartiles 8-24°), and 35 still ties for the best F1 (see
+    "Empirical validation: 3D angle to the robot"). On the R1 with its real
+    calibration 35 may still prove generous - re-check against a labeled
+    run recorder session.
   - Also tried for a hard side-eye (head turned past the cone, eyes on the
     robot): lowering `min_eye_px` to 6 and lifting `max_yaw_gaze_deg`/
     `max_eye_head_deg` gives MobileGaze readings but they never hold a
@@ -646,6 +683,64 @@ extensions):
     (AUC 0.49); a "head up to 55-70 if the landmark iris is centred" rule
     added only false positives (someone looking away read as centred).
     Side-eye beyond ~45 degrees needs more pixels on the eyes.
+
+### Empirical validation: 3D angle to the robot (2026-11-30)
+
+What changed (requirement AW-10, see "Every 'facing the robot' angle is a
+true 3D angle"): head and iris yaw/pitch are read as relative to the
+viewing ray, `gaze_robot_deg` became the unsigned 3D angle to the camera,
+and phase 2 rotates the direction out of the ray frame before aiming it
+at the robot's centre. Everything else, `head_only_extra_deg` included, is
+unchanged. Runs: `scripts/test_tracking_head_pose_and_gaze_on_video.py`
+with default arguments (70° HFOV, 1.2 m camera height, zero camera offset,
+`--head-only-extra-deg 35`, iris veto on), GPU, scored with
+`scripts/score_predictions.py` against
+`data/ground_truth/whatsapp_1017_headpose.labels.json`.
+
+| `whatsapp_1017`, full chain | precision | recall | F1 | TP | FP | FN |
+|---|---|---|---|---|---|---|
+| before | 0.829 | 0.861 | 0.845 | 510 | 105 | 82 |
+| after | 0.855 | 0.905 | 0.879 | 536 | 91 | 56 |
+| head pose only (`test_tracking_and_head_pose_on_video.py`, no veto), before | 0.601 | 0.894 | 0.719 | 529 | 351 | 63 |
+| head pose only, after | 0.600 | 0.922 | 0.727 | 546 | 364 | 46 |
+
+- 70 of 1519 track-frames changed their looking call (4.6%: 42 to
+  looking, 28 away); frame-to-frame flicker unchanged (79 -> 80).
+- The 11 iris-sourced frames (10 labeled "looking") were all
+  `sees_robot=False` before, 10-23° off; now all read 3-7° from the robot,
+  `sees_robot` and `direct_contact` true. `direct_contact` overall went
+  from 0 to 236 frames on this clip: angles are no longer inflated by the
+  frame error.
+- `head_only_extra_deg` re-swept on the new angles (offline, from the
+  export): 25 -> F1 0.870 (P 0.875, R 0.865), 30 -> 0.879 (0.869 / 0.889,
+  79 FP), 35 -> 0.879 (0.855 / 0.905), 40 -> 0.873 (0.835 / 0.916, 107
+  FP). 30 and 35 tie; 35 stays (the eye-rotation reasoning above, more
+  recall for the same F1).
+
+Unlabeled clips, same command (looking calls before -> after, track-frames
+whose call changed):
+
+- `whatsapp_1010` 18.25.26 (one person, frontal, iris engages on 40
+  frames): 192 -> 197, 5 of 209 changed (2.4%, all to looking);
+  `direct_contact` 65 -> 132.
+- `whatsapp_1117_03` (a group, mostly 3-7 m away): 893 -> 880, 215 of 3798
+  changed (5.7%: 101 to looking, 114 away); flicker 118 -> 95. Nearly all
+  are heads turned 40-50° at distance, where the allowance is ~42-45° and
+  dropping the bearing term moved them a few degrees either way.
+- `whatsapp_1117_06` (three people side-on, glancing at the camera): 326
+  -> 260, 74 of 917 changed (8.1%: 4 to looking, 70 away); flicker 14 ->
+  27. 69 of the 70 are one person at the right edge (bearing +23°) with her
+  head turned ~52° toward image-left. Checked by eye on 8 frames: in the
+  38-51, 174-187 and 237-258 runs she is side-eyeing the camera (looking:
+  48 of these 50 frames are now missed); in 2-22 and 82-89 she is looking
+  left or down (not looking: 21 frames, now correctly rejected). Her head
+  reads 51-53° from the camera in the first case and 54-56° in the second,
+  so head pose can't separate them, and the old `yaw - bearing` only
+  called them all "looking" because her bearing happened to offset her
+  head turn. `head_only_extra_deg` 40 would get back 41 of the 50
+  side-eye frames, but would also call 10 of the 21 looking-away frames
+  "looking" and add 16 false positives on the labeled clip; 45 gets 45/50
+  and 19/21.
 
 ## Parameters (`GazePipeline.__init__` / `gaze_node`)
 
@@ -753,17 +848,26 @@ and `camera_pitch_deg` is static, so tests should keep the head level.
   intrinsics_from_hfov`), the same approximation `bearing_deg` already
   made; a real lens has distortion and a possibly-non-square pixel aspect
   this doesn't account for.
-- **Bearing-correction sign for iris gaze (`gaze_robot_deg`) is
-  unconfirmed**, same caveat `head_pose.md` already carries for head yaw -
-  inherited here since the same `bearing_deg` subtraction is reused
-  unchanged. Phase 2's `theta_to_robot_deg` doesn't have this ambiguity
-  (it's a true 3D angle, not a signed subtraction), but `gaze_robot_deg`
-  itself still does.
+- **MobileGaze's ray-relative reading rests on 11 frames.** The same
+  crop-only argument applies as for head pose, and on the labeled clip's
+  11 iris-sourced frames (10 labeled "looking") the ray-relative angle is
+  3-7° from the robot where the old reading was 10-23° off and failed
+  `sees_robot` on all of them (see "Empirical validation: 3D angle to the
+  robot") - consistent, but few frames from two people.
+- **Side-eye past ~50° is lost on head-only frames.** On `whatsapp_1117_06`
+  (see "Empirical validation: 3D angle to the robot") someone at the image
+  edge glancing at the camera with her head turned ~51-53° from it is no
+  longer counted; the same person looking away reads 54-56°. Head pose
+  can't separate the two; only the eyes can.
 - **Not tested against a live camera topic or the real `gaze_node` running
   alongside the rest of the pipeline live** - same gap every other
   package's "Not done yet" notes; only verified with a synthetic
   publisher in-process (see "Empirical validation") and the standalone
   video test script.
-- **No automated test suite**, consistent with every other package so far
-  - phase 2's math was checked with ad hoc hand-verified scripts (see
-  "Empirical validation: phase 1 vs. phase 2"), not a committed test file.
+- **Tests cover the angle geometry only** (`test/test_angle_to_robot.py`:
+  the 3D angles through `GazePipeline`'s head-only path with the models
+  stubbed, the ray-frame rotation, fusion's source choice). The rest of
+  phase 2's math was checked with ad hoc hand-verified scripts (see
+  "Empirical validation: phase 1 vs. phase 2"). Run with `python3 -m
+  pytest` in `src/human_gaze`; `test/conftest.py` puts the sibling
+  `human_head_pose` source on the path when the workspace isn't sourced.

@@ -22,7 +22,7 @@ from ultralytics import YOLO
 
 from _video_rotation import ensure_upright
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 
 PERSON_COLOR = (0, 200, 0)
@@ -39,7 +39,6 @@ def main():
     parser.add_argument("--head-pose-weights", default=None, help="path to 6DRepNet360 weights (default: ~/.cache)")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--conf", type=float, default=0.5)
-    parser.add_argument("--camera-hfov-deg", type=float, default=70.0)
     parser.add_argument("--head-k-h", type=float, default=0.8)
     parser.add_argument("--head-scale-alpha", type=float, default=1.7)
     parser.add_argument("--crop-margin", type=float, default=0.2)
@@ -48,8 +47,9 @@ def main():
         "--aware-threshold-deg",
         type=float,
         default=45.0,
-        help="|gaze_robot_deg| at or under this is labeled 'LOOKING AT ROBOT' - a provisional demo "
-        "threshold, not a validated awareness decision (see docs/context/head_pose.md)",
+        help="gaze_robot_deg (the 3D angle to the camera) at or under this is labeled 'LOOKING AT "
+        "ROBOT' - a provisional demo threshold, not a validated awareness decision (see "
+        "docs/context/head_pose.md)",
     )
     parser.add_argument("--output-dir", default="test_output")
     args = parser.parse_args()
@@ -117,10 +117,9 @@ def main():
                 continue
 
             valid_pose_frames += 1
-            _pitch, yaw, _roll = pose
-            bearing = bearing_deg((x1 + x2) / 2.0, width, args.camera_hfov_deg)
-            gaze = gaze_robot_deg(yaw, bearing)
-            is_looking = abs(gaze) <= args.aware_threshold_deg
+            pitch, yaw, _roll = pose
+            gaze = angle_to_camera_deg(yaw, pitch)
+            is_looking = gaze <= args.aware_threshold_deg
             if is_looking:
                 looking_frames += 1
 
@@ -141,7 +140,7 @@ def main():
     writer.release()
     print(f"Processed {frame_count} frames")
     print(f"Frames with a valid head pose: {valid_pose_frames}")
-    print(f"Of those, labeled 'LOOKING AT ROBOT' (|gaze| <= {args.aware_threshold_deg}deg): {looking_frames}")
+    print(f"Of those, labeled 'LOOKING AT ROBOT' (gaze <= {args.aware_threshold_deg}deg): {looking_frames}")
     print(f"-> {out_path}")
 
 

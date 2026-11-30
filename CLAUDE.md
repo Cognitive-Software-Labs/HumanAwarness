@@ -39,8 +39,8 @@ workspace under `src/`.
   (`human_tracking` package, `human_tracking_node`). See
   `docs/context/human_tracking.md`.
 - **head pose relative to the robot** — per-tracked-person head
-  orientation via 6DRepNet360, combined with camera bearing into a
-  "facing the robot or not" angle (`human_head_pose` package,
+  orientation via 6DRepNet360 (ray-relative), turned into a true 3D
+  "facing the camera" angle (`human_head_pose` package,
   `head_pose_node`). See `docs/context/head_pose.md`.
 - **iris / gaze relative to the robot** — MediaPipe Face Landmarker gates,
   MobileGaze estimates eye direction, fused with head pose (iris takes
