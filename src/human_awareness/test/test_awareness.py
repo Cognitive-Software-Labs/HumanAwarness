@@ -217,3 +217,93 @@ def test_adapter_treats_anything_else_as_unknown(overrides):
 )
 def test_classify_stamp(stamp_s, newest_s, expected):
     assert classify_stamp(stamp_s, newest_s, restart_jump_s=1.0) == expected
+
+
+# --- merges (requirement AW-7): a young track folded into an older identity ---
+
+
+def test_merge_equals_one_continuous_identity():
+    # Reference: one track seen at 0-2 s, lost 2-6 s, sees the robot 6-7.5 s.
+    ref = AwarenessAggregator()
+    feed(ref, 1, SEES_HEAD, 0.0, 2.0, 30)
+    feed(ref, 1, None, 2.0 + 1 / 30, 6.0 - 1 / 30, 30)
+    expected = feed(ref, 1, SEES_HEAD, 6.0, 7.5, 30)
+
+    # Same person, but the tracker gave the 6-7.5 s stretch a new id (2)
+    # while id 1 stayed published as LOST, then reconciled 2 back into 1.
+    agg = AwarenessAggregator()
+    feed(agg, 1, SEES_HEAD, 0.0, 2.0, 30)
+    feed(agg, 1, None, 2.0 + 1 / 30, 6.0 - 1 / 30, 30)
+    for i in range(round(1.5 * 30) + 1):
+        t = 6.0 + i / 30
+        agg.observe(1, t, None)
+        agg.observe(2, t, SEES_HEAD)
+    assert agg.merge(2, 1)
+    merged = agg.get(1)
+    assert merged.value == pytest.approx(expected.value)
+    assert merged.confidence == pytest.approx(expected.confidence)
+    assert agg.get(2) is None
+    # The merged state carries on exactly like the reference afterwards.
+    t_next = 7.5 + 1 / 30
+    assert agg.observe(1, t_next, AWAY_HEAD).value == pytest.approx(ref.observe(1, t_next, AWAY_HEAD).value)
+
+
+def test_merge_keeps_evidence_that_pruning_would_lose():
+    agg = AwarenessAggregator()
+    feed(agg, 1, None, 0.0, 1.0, 30)
+    for i in range(31):
+        agg.observe(1, 1.0 + i / 30, None)
+        agg.observe(2, 1.0 + i / 30, SEES_HEAD)
+    young_value = agg.get(2).value
+    assert young_value > 0.75
+    agg.merge(2, 1)
+    assert agg.get(1).value == pytest.approx(young_value)
+
+
+def test_merge_is_one_shot_and_ignores_unknown_ids():
+    agg = AwarenessAggregator()
+    feed(agg, 1, SEES_HEAD, 0.0, 1.0, 30)
+    feed(agg, 2, SEES_HEAD, 0.5, 1.0, 30)
+    assert agg.merge(2, 1)
+    after = agg.get(1)
+    assert not agg.merge(2, 1)  # human_tracking keeps listing the merge every message
+    assert not agg.merge(99, 1)
+    assert not agg.merge(1, 1)
+    assert agg.get(1) == after
+
+
+def test_merge_into_unknown_survivor_moves_state():
+    agg = AwarenessAggregator()
+    young = feed(agg, 2, SEES_HEAD, 0.0, 1.0, 30)
+    assert agg.merge(2, 7)
+    assert agg.get(7) == young
+    assert agg.get(2) is None
+
+
+def test_merge_uses_only_merge_history_s_of_an_old_young_track():
+    # A "young" track older than the history window: only its last
+    # merge_history_s are replayed, the rest of its evidence is lost.
+    agg = AwarenessAggregator(merge_history_s=1.0)
+    feed(agg, 1, None, 0.0, 0.5, 30)
+    feed(agg, 2, SEES_HEAD, 0.5, 3.0, 30)
+    young_value = agg.get(2).value
+    feed(agg, 1, None, 0.5 + 1 / 30, 3.0, 30)
+    agg.merge(2, 1)
+    merged = agg.get(1).value
+    assert 0.5 < merged < young_value
+
+
+def test_history_is_bounded():
+    agg = AwarenessAggregator(merge_history_s=1.0)
+    feed(agg, 1, SEES_HEAD, 0.0, 60.0, 30)
+    assert len(agg._history[1]) <= 32
+
+
+def test_prune_and_reset_drop_history():
+    agg = AwarenessAggregator()
+    feed(agg, 1, SEES_HEAD, 0.0, 1.0, 30)
+    feed(agg, 2, SEES_HEAD, 0.0, 1.0, 30)
+    agg.prune({1})
+    assert set(agg._history) == {1}
+    agg.reset()
+    assert agg._history == {}

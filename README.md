@@ -315,7 +315,10 @@ LOST ones included.
   and a phase-2 decision.
 
 The state is kept per `track_id` while `human_tracking` still publishes
-it, so it carries on when ReID brings a person back. Time comes from the
+it, so it carries on when ReID brings a person back. When tracking
+merges a just-created ID into an older one (listed in the message's
+`merged_track_ids`), the new ID's evidence moves onto the older identity
+instead of being dropped. Time comes from the
 message stamps, so a recorded bag gives the same result at any playback
 speed. Unstamped input (stamp 0) is timed by arrival instead. A message
 delivered out of order is dropped, and a jump back of more than 1 s (a

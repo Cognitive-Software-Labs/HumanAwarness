@@ -31,6 +31,7 @@ class AwarenessNode(Node):
         self.declare_parameter("weight_iris", 1.0)
         self.declare_parameter("weight_head", 0.5)
         self.declare_parameter("init_value", 0.5)
+        self.declare_parameter("merge_history_s", 5.0)
 
         gazes_topic = self.get_parameter("gazes_topic").value
         awareness_topic = self.get_parameter("awareness_topic").value
@@ -43,6 +44,7 @@ class AwarenessNode(Node):
             weight_iris=self.get_parameter("weight_iris").value,
             weight_head=self.get_parameter("weight_head").value,
             init_value=self.get_parameter("init_value").value,
+            merge_history_s=self.get_parameter("merge_history_s").value,
         )
         self._newest_stamp_s: float | None = None
 
@@ -79,16 +81,21 @@ class AwarenessNode(Node):
             self.aggregator.reset()
         self._newest_stamp_s = stamp_s
 
-        tracked_ids = set()
+        tracked_ids = {det.track_id for det in msg.detections if det.track_id >= 0}
+        # Before this frame's cues: a merged-away track's evidence belongs to
+        # its surviving identity's history, which this frame then extends.
+        for det in msg.detections:
+            for young_id in det.merged_track_ids:
+                if young_id not in tracked_ids and self.aggregator.merge(young_id, det.track_id):
+                    self.get_logger().info(f"Track {young_id} was merged into {det.track_id}: awareness evidence moved")
         for det in msg.detections:
             if det.track_id < 0:
                 continue  # untracked: no identity to accumulate over
-            tracked_ids.add(det.track_id)
             estimate = self.aggregator.observe(det.track_id, stamp_s, person_detection_to_cue(det))
             det.awareness_value = estimate.value
             det.awareness_confidence = estimate.confidence
         # human_tracking publishes every live track (LOST_* included) in every
-        # message, so an ID missing here was forgotten or merged into another.
+        # message, so an ID missing here was forgotten (or merged, handled above).
         self.aggregator.prune(tracked_ids)
 
         self.awareness_pub.publish(msg)

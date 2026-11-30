@@ -18,6 +18,10 @@ workspace under `src/`.
   the source the "Parts" below were built from, including what isn't
   built yet ("C · Mediu"/environment, and everything in "D · Agregare"/
   aggregation except awareness). See `docs/context/design_doc.md`.
+- **requirements** — the thesis requirements list (AW awareness 1-16, then
+  geometry/trajectory, availability, willingness, environment and
+  cooperation score), each with its implementation status. See
+  `docs/context/requirements.md`.
 
 ## Workflow (how this file is maintained)
 

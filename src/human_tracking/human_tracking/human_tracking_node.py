@@ -207,12 +207,17 @@ class HumanTrackingNode(Node):
             detections, frame_area=frame_area, dt_seconds=dt_seconds, frame_size=frame_size
         )
 
+        merged_into: dict[int, list[int]] = {}
+        for young_id, survivor_id in self.tracker.merged_ids.items():
+            merged_into.setdefault(survivor_id, []).append(young_id)
+
         out = PersonDetectionArray()
         out.header = image_msg.header
         for t in published:
             detection = PersonDetection()
             detection.track_id = t.track_id
             detection.state = t.state
+            detection.merged_track_ids = sorted(merged_into.get(t.track_id, []))
             detection.confidence = t.last_confidence
 
             x1, y1, x2, y2 = t.kalman.bbox

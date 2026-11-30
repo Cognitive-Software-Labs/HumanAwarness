@@ -4,6 +4,12 @@
 int32 track_id                      # -1 if not tracked
 string state                        # "" if not tracked, else the human_tracking
                                      # lifecycle state (ACTIVE/LOST_KALMAN/LOST_GALLERY)
+int32[] merged_track_ids             # from human_tracking: earlier track_ids of this same
+                                     # person, short-lived tracks that reconciliation later
+                                     # folded into this identity. Listed every message while
+                                     # this identity lives (not just the merge frame), so a
+                                     # dropped message doesn't lose a merge. A consumer keeping
+                                     # per-id state moves each listed id's state onto track_id.
 float32 confidence                  # overall detection confidence [0.0, 1.0]
 
 # Bounding box, top-left origin, pixel coordinates.

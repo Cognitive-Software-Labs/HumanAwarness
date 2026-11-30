@@ -15,3 +15,7 @@ awareness_node:
     # Per-source weights (the design doc's fusion_weights): iris readings count double head-only ones.
     weight_iris: 1.0
     weight_head: 0.5
+    # How far back each person's observations are kept so a merge (human_tracking
+    # folding a short-lived track into an older identity) can replay them onto the
+    # older one. Must cover the tracker's reconcile_window_s (1.5) plus confirmation.
+    merge_history_s: 5.0

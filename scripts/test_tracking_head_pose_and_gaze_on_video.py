@@ -114,6 +114,11 @@ def main():
     parser.add_argument("--awareness-confidence-time-s", type=float, default=2.0)
     parser.add_argument("--awareness-weight-iris", type=float, default=1.0)
     parser.add_argument("--awareness-weight-head", type=float, default=0.5)
+    parser.add_argument(
+        "--no-awareness-merge", action="store_true",
+        help="drop a merged-away track's awareness evidence instead of moving it to the surviving identity "
+        "(the behavior before requirement AW-7), for comparison",
+    )
     parser.add_argument("--output-dir", default="test_output")
     parser.add_argument(
         "--export-jsonl", default=None, metavar="PATH",
@@ -188,6 +193,7 @@ def main():
     direct_contact_frames = 0
     eyes_averted_frames = 0
     awareness_cue_frames = 0
+    awareness_merges = []
     for result in stream:
         frame = result.orig_img
         detections = yolo_result_to_detections(result, reid_embedder)
@@ -309,6 +315,11 @@ def main():
         # Every published track, LOST_GALLERY included (no cue), so its state
         # keeps decaying while it's gone and carries on if ReID brings it back.
         published_ids = {t.track_id for t in published}
+        # Same as awareness_node with human_tracking's merged_track_ids.
+        if not args.no_awareness_merge:
+            for young_id, survivor_id in tracker.merged_ids.items():
+                if young_id not in published_ids and awareness.merge(young_id, survivor_id):
+                    awareness_merges.append((frame_count, young_id, survivor_id))
         estimates = {tid: awareness.observe(tid, timestamp_s, awareness_cues.get(tid)) for tid in published_ids}
         awareness.prune(published_ids)
 
@@ -338,6 +349,7 @@ def main():
     print(f"sees_robot: {sees_robot_frames}, direct_contact: {direct_contact_frames}")
     print(f"Frames with eyes judged averted (iris-position veto): {eyes_averted_frames}")
     print(f"Track-frames that fed awareness a cue: {awareness_cue_frames}")
+    print(f"Awareness merges (frame, young id -> surviving id): {awareness_merges}")
     print(f"-> {out_path}")
 
 
