@@ -22,7 +22,7 @@ from sensor_msgs.msg import Image
 
 from human_awareness_msgs.msg import PersonDetectionArray
 from human_head_pose.adapters import extract_head_crop, has_fresh_keypoints, person_detection_to_bbox_keypoints
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg, bearing_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 
 
@@ -111,7 +111,7 @@ class HeadPoseNode(Node):
                 det.head_yaw_deg = yaw
                 det.head_roll_deg = roll
                 det.bearing_deg = bearing
-                det.gaze_robot_deg = gaze_robot_deg(yaw, bearing)
+                det.gaze_robot_deg = angle_to_camera_deg(yaw, pitch)
             out.detections.append(det)
 
         self.head_poses_pub.publish(out)

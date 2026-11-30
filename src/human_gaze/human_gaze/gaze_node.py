@@ -9,9 +9,10 @@ detection before gaze is attempted at all, and like head_pose_node it only
 looks at ACTIVE tracks and untracked detections: a LOST_KALMAN/LOST_GALLERY
 track passes through with head_pose_valid=False and its head-pose fields
 zeroed, whatever head pose arrived with it). Republishes the same message
-type again: `gaze_robot_deg` is overwritten with the fused angle whenever
-an iris reading is trusted this frame, and the new iris_* fields record
-which source actually won - see human_awareness_msgs/PersonDetection.msg.
+type again: `gaze_robot_deg` is recomputed from the fused direction (the
+iris one whenever an iris reading is trusted this frame, else the same
+head-only value head_pose_node set), and the iris_* fields record which
+source actually won - see human_awareness_msgs/PersonDetection.msg.
 
 Per-track fixation/smoothing state lives inside `GazePipeline`, keyed by
 `track_id` - `dt_seconds` comes from consecutive image header stamps (not
@@ -167,13 +168,11 @@ class GazeNode(Node):
                 continue
 
             bbox_xyxy, keypoints = person_detection_to_bbox_keypoints(det)
-            x1, _y1, x2, _y2 = bbox_xyxy
             result = self.pipeline.process_track(
                 track_id=det.track_id,
                 frame=frame,
                 keypoints=keypoints,
                 head_yaw_deg=det.head_yaw_deg,
-                bbox_center_x=(x1 + x2) / 2.0,
                 image_width=image_width,
                 camera_hfov_deg=self.camera_hfov_deg,
                 timestamp_s=stamp_s,

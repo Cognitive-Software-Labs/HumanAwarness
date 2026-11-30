@@ -16,10 +16,10 @@ See `CLAUDE.md` for a running index of what's been built, and
   at a different facing direction isn't missed), wired into a ROS2 node
   (`human_tracking_node`). See `docs/context/human_tracking.md`.
 - **head pose relative to the robot** — per-tracked-person head
-  orientation (6DRepNet360) combined with that person's bearing from the
-  camera into a single "facing the robot or not" angle, wired into a ROS2
-  node (`human_head_pose` package, `head_pose_node`). See
-  `docs/context/head_pose.md`.
+  orientation (6DRepNet360), turned into a single "facing the camera"
+  angle: the true 3D angle (yaw and pitch) between the head and the
+  direction to the camera, wired into a ROS2 node (`human_head_pose`
+  package, `head_pose_node`). See `docs/context/head_pose.md`.
 - **iris / gaze relative to the robot** — MediaPipe Face Landmarker gates
   (eye size, blink, blur, head-turn range), MobileGaze estimates eye
   direction, fused with head pose into the final "facing the robot" angle
@@ -204,7 +204,11 @@ three nodes together. Publishes `human_head_pose/head_poses`
 (`human_awareness_msgs/PersonDetectionArray` again, with
 `head_yaw_deg`/`head_pitch_deg`/`head_roll_deg`/`bearing_deg`/
 `gaze_robot_deg` populated per detection — see `docs/context/head_pose.md`
-for what each means and how `gaze_robot_deg` is derived). Only ACTIVE
+for what each means). `gaze_robot_deg` is the unsigned 3D angle, 0..180,
+between where the head points (yaw and pitch) and the direction from the
+head to the camera: 0 = facing the camera, wherever the person is in the
+frame. (Until 2026-11-30 it was the signed 2D `head_yaw_deg -
+bearing_deg`.) Only ACTIVE
 tracks (and untracked detections) get a head pose: `LOST_KALMAN`/
 `LOST_GALLERY` tracks carry their last match's keypoints, so they pass
 through with `head_pose_valid` false.
@@ -219,9 +223,10 @@ ros2 run human_head_pose head_pose_node --ros-args \
   -p device:=cuda:0 -p camera_hfov_deg:=78.0
 ```
 
-`camera_hfov_deg` (default 70°) is an assumed horizontal field of view used
-to compute each person's bearing from the camera — set it to your actual
-camera's real FOV, it isn't read from `CameraInfo` yet (see
+`camera_hfov_deg` (default 70°) is an assumed horizontal field of view; here
+it only sets the informational `bearing_deg`. Set it to your camera's real
+FOV anyway (and the same value in `human_gaze`, where it aims the angle at
+the robot's centre); it isn't read from `CameraInfo` yet (see
 `docs/context/head_pose.md`'s "Not done yet"). (Default params live in
 `src/human_head_pose/config/human_head_pose.yaml`.)
 
@@ -244,8 +249,13 @@ partially blends with it).
 Also publishes the phase-2 geometric decision (`distance_m`,
 `distance_method`, `theta_to_robot_deg`, `sees_robot`, `direct_contact`) —
 a real robot-sized cone test at the person's estimated distance, replacing
-`gaze_robot_deg`'s flat angle threshold, and accounting for the camera not
+a flat threshold on `gaze_robot_deg`, and accounting for the camera not
 necessarily being mounted exactly at the robot's own center.
+`theta_to_robot_deg` is the 3D angle (yaw and pitch) between the fused
+head/iris direction and the direction from the person to the robot's
+centre; `gaze_robot_deg` is the same kind of angle to the camera, which is
+what the flat `aware_threshold_deg` fallback uses when no distance can be
+estimated.
 
 An iris-position check can veto that decision (head-only or iris-sourced): if the iris sits clearly off to one side of the eye (for the
 person's head turn), `sees_robot`/`direct_contact` are set to false. This
@@ -555,14 +565,15 @@ python3 scripts/test_head_pose_on_image.py path/to/photo.jpg
 
 Saves an annotated copy to `test_output/<name>_head_pose.jpg` (person bbox
 in green, the extracted head crop in orange) and prints the per-person
-yaw/pitch/roll, bearing, and combined gaze angle. Downloads 6DRepNet360's
+yaw/pitch/roll, bearing, and 3D angle to the camera. Downloads 6DRepNet360's
 weights to `~/.cache/human_head_pose/` on first use. Useful for checking
 6DRepNet360's output against a known head-turn direction before trusting it
 in the live node — see `docs/context/head_pose.md`'s "Empirical validation"
 section for what's been checked so far and what hasn't.
 
 Same idea, but for a video file, with an on-screen "LOOKING AT ROBOT" /
-"NOT LOOKING" label per person (green/red) based on `gaze_robot_deg`:
+"NOT LOOKING" label per person (green/red) based on `gaze_robot_deg` (the
+3D angle to the camera):
 
 ```bash
 python3 scripts/test_head_pose_on_video.py path/to/video.mp4 \

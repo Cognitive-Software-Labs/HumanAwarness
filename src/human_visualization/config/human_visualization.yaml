@@ -10,8 +10,9 @@ visualization_node:
     # Camera frames kept to pair with late-arriving detections: must cover
     # the whole pipeline's delay (at 30 fps, 60 frames = 2 s).
     image_buffer_size: 60
-    # Flat |gaze_robot_deg| threshold for the LOOKING label when the phase-2
-    # decision couldn't run (no distance estimate) - same as the video script.
+    # Flat threshold on gaze_robot_deg (the 3D angle to the camera) for the
+    # LOOKING label when the phase-2 decision couldn't run (no distance
+    # estimate) - same as the video script.
     aware_threshold_deg: 45.0
     show_gaze: true       # LOOKING / NOT LOOKING / no head pose label
     show_awareness: true  # awareness value + confidence bar

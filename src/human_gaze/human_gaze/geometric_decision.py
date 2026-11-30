@@ -1,6 +1,7 @@
-"""Phase 2 of B2 (docs/context/gaze.md): replaces the flat
-yaw-minus-bearing approximation (phase 1's `aware-threshold-deg` demo) with
-the design doc's actual geometric test - whether the person's real 3D gaze
+"""Phase 2 of B2 (docs/context/gaze.md): replaces the flat threshold on the
+angle to the camera (phase 1's `aware-threshold-deg` demo, still the
+fallback when no distance can be estimated) with the design doc's actual
+geometric test - whether the person's real 3D gaze
 direction falls inside a cone around the robot's physical size at their
 actual distance, per the doc's own parameters ("PARAMETRI · B PRIVIRE ÎN
 TIMP + UNGHIURI" slide: theta_contact_deg, robot_radius_m,
@@ -17,6 +18,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from human_head_pose.geometry import angle_between_deg
+
 
 @dataclass
 class GeometricGazeResult:
@@ -31,11 +34,6 @@ def robot_cone_half_angle_deg(distance_m: float, robot_radius_m: float) -> float
     return math.degrees(math.atan(robot_radius_m / distance_m))
 
 
-def angle_between_deg(v1: np.ndarray, v2: np.ndarray) -> float:
-    cos_theta = float(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
-    return math.degrees(math.acos(np.clip(cos_theta, -1.0, 1.0)))
-
-
 def evaluate(
     gaze_vector: np.ndarray,
     person_position_camera_frame: np.ndarray | None,
@@ -47,7 +45,11 @@ def evaluate(
     peripheral_buffer_deg: float = 5.0,
     head_only_extra_deg: float = 35.0,
 ) -> GeometricGazeResult:
-    """Compares the person's and the robot's actual 3D positions (both in
+    """`gaze_vector` is in the camera optical frame - head pose and MobileGaze
+    report ray-relative angles, so callers rotate them out of the head's ray
+    frame first (`camera_model.ray_frame_to_camera_frame`).
+
+    Compares the person's and the robot's actual 3D positions (both in
     camera-optical-frame coordinates) rather than a pre-baked direction -
     so this is correct whether or not the robot is co-located with the
     camera (`camera_model.CameraRobotOffset`; the project's old assumption

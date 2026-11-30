@@ -30,14 +30,30 @@ def intrinsics_from_hfov(image_width: float, image_height: float, hfov_deg: floa
 
 def pixel_ray_camera_frame(u: float, v: float, intrinsics: CameraIntrinsics) -> np.ndarray:
     """Unit 3D ray from the camera's optical center through pixel (u, v),
-    in the same camera-optical-frame convention as
-    `gaze_estimator.gaze_yaw_pitch_to_vector` (+x right, +y down, +z
-    forward) - so the two are directly comparable with a plain dot
-    product, no extra frame conversion needed."""
+    camera optical frame (+x right, +y down, +z forward)."""
     x = (u - intrinsics.cx) / intrinsics.fx
     y = (v - intrinsics.cy) / intrinsics.fy
     vec = np.array([x, y, 1.0], dtype=np.float64)
     return vec / np.linalg.norm(vec)
+
+
+def ray_frame_to_camera_frame(vector_ray_frame: np.ndarray, ray_camera_frame: np.ndarray) -> np.ndarray:
+    """Re-expresses a direction given in a head's ray frame
+    (`human_head_pose.geometry`: +z along the camera-to-head ray, yaw/pitch
+    as head pose and MobileGaze report them) in the camera optical frame.
+
+    The ray frame is the camera turned to look straight at the head: its z
+    axis is the ray, its x axis is kept level (perpendicular to the camera's
+    own y axis, i.e. panned then tilted, no roll about the ray). At the
+    principal point it is the camera frame itself. Other choices of roll
+    about the ray differ only at second order in the ray's off-axis angles,
+    and never change the angle between a direction and the ray itself."""
+    z_axis = np.asarray(ray_camera_frame, dtype=np.float64)
+    z_axis = z_axis / np.linalg.norm(z_axis)
+    x_axis = np.cross(np.array([0.0, 1.0, 0.0]), z_axis)
+    x_axis /= np.linalg.norm(x_axis)
+    y_axis = np.cross(z_axis, x_axis)
+    return np.column_stack((x_axis, y_axis, z_axis)) @ np.asarray(vector_ray_frame, dtype=np.float64)
 
 
 def person_position_camera_frame(
