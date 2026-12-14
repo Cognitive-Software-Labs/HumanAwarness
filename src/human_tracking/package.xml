@@ -18,6 +18,8 @@
   <depend>cv_bridge</depend>
   <depend>message_filters</depend>
   <depend>human_awareness_msgs</depend>
+  <depend>human_head_pose</depend>
+  <depend>tf2_ros</depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>

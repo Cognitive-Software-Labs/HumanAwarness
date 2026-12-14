@@ -28,3 +28,22 @@ run_recorder_node:
     compress_previous_runs: true
     compress_crf: 23  # H.264 quality: lower = better and bigger; 28 is ~2x smaller again but changes more re-run results
     compress_threads: 2  # ffmpeg threads, at lowest CPU priority, so the live pipeline isn't slowed
+    # Also write <run>/bag/ (MCAP, zstd): the messages a replay needs besides the
+    # video - tf, odometry, the plan, camera_info (always added: the one next to
+    # image_topic, or camera_info_topic) and every stage's output. Topics are picked
+    # up when they first get a publisher; ones that never do are listed in meta.json.
+    # Replay: docs/context/run_recorder.md, "Replaying a run".
+    record_bag: true
+    bag_topics:
+      - /tf
+      - /tf_static
+      - odom
+      - /plan
+      - human_perception/detections
+      - human_tracking/tracked_detections
+      - human_head_pose/head_poses
+      - human_gaze/gazes
+      - human_trajectory/people
+      - human_awareness/awareness
+      - human_run_recorder/mark
+    bag_discovery_period_s: 1.0

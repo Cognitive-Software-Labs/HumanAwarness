@@ -1,8 +1,10 @@
 """ROS2 node: records a live run to its own folder for debugging later
 (docs/context/run_recorder.md). Pairs each final-output message with the
 camera frame it was computed on (same header stamp, like visualization_node)
-and hands both to `RunWriter`; also keeps /rosout, every node's parameters
-and the problem markers sent by `ros2 run human_run_recorder mark`.
+and hands both to `RunWriter`; also keeps /rosout, every node's parameters,
+the problem markers sent by `ros2 run human_run_recorder mark`, and a rosbag
+of tf, odometry, the plan, camera_info and every stage's output (`bag.py`)
+so the run can be replayed through the stages that don't need the image.
 
 It only writes files: nothing in the pipeline depends on it.
 """
@@ -24,6 +26,7 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from human_awareness_msgs.msg import PersonDetectionArray
+from human_run_recorder.bag import TopicBag, sibling_camera_info_topic
 from human_run_recorder.compress import compress_run, ffmpeg_available, runs_to_compress
 from human_run_recorder.run_files import RunWriter, git_info
 from human_visualization.adapters import ImageBuffer, person_detection_to_overlay, stamp_to_ns
@@ -58,6 +61,11 @@ class RunRecorderNode(Node):
         self.declare_parameter("compress_previous_runs", True)
         self.declare_parameter("compress_crf", 23)
         self.declare_parameter("compress_threads", 2)
+        self.declare_parameter("record_bag", True)
+        self.declare_parameter("bag_topics", ["/tf", "/tf_static"])
+        self.declare_parameter("bag_discovery_period_s", 1.0)
+        # Set for every stage by full_pipeline.launch.py camera_info_topic:=...; else next to image_topic.
+        self.declare_parameter("camera_info_topic", "")
 
         p = lambda name: self.get_parameter(name).value  # noqa: E731
         self.aware_threshold_deg = p("aware_threshold_deg")
@@ -79,6 +87,14 @@ class RunRecorderNode(Node):
             "detections_topic": p("detections_topic"),
             "git": git_info(Path(__file__).resolve()),
         }
+
+        self.bag = None
+        if p("record_bag"):
+            camera_info = p("camera_info_topic") or sibling_camera_info_topic(self.resolve_topic_name(p("image_topic")))
+            topics = [self.resolve_topic_name(t) for t in [*p("bag_topics"), camera_info] if t]
+            self.bag = TopicBag(self, self.run_dir, topics)
+            self.meta["bag_topics_wanted"] = topics
+            self.create_timer(p("bag_discovery_period_s"), self._discover_bag_topics)
         self.writer.write_json("meta.json", self.meta)
 
         self.bridge = CvBridge()
@@ -136,6 +152,12 @@ class RunRecorderNode(Node):
             if person is not None:
                 draw_person(image, person)
         draw_info(image, [f"frame {self.writer.frames_written}"])
+
+    # --- rosbag -------------------------------------------------------------------------------
+
+    def _discover_bag_topics(self) -> None:
+        for topic in self.bag.discover():
+            self.get_logger().info(f"Recording {topic} ({self.bag.recorded_topics[topic]}) to the run's bag")
 
     # --- markers and logs -----------------------------------------------------------------
 
@@ -226,7 +248,17 @@ class RunRecorderNode(Node):
         if self._compress_thread is not None:
             self._compress_thread.join(timeout=10.0)
         self.writer.close()
-        self.writer.write_json("meta.json", {**self.meta, "ended_at": _now_iso(), **self.writer.summary()})
+        bag_summary = {}
+        if self.bag is not None:
+            self.bag.close()
+            bag_summary = {
+                "bag_topics": self.bag.recorded_topics,
+                "bag_topics_never_published": self.bag.missing_topics,
+                "bag_messages": self.bag.messages,
+            }
+        self.writer.write_json(
+            "meta.json", {**self.meta, "ended_at": _now_iso(), **self.writer.summary(), **bag_summary}
+        )
 
 
 def main(args=None):

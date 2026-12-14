@@ -39,6 +39,7 @@ gaze_node:
     theta_contact_deg: 12.0
     peripheral_buffer_deg: 5.0
     head_only_extra_deg: 35.0  # 10.0 cost most real looks on labeled footage (full chain recall 0.30 vs 0.86 at 35.0, same precision); ~48 deg total sits on the eye-rotation limit - see docs/context/gaze.md
+    head_only_max_below_deg: 30.0  # head-only frames looking more than this below the robot (phone, table) never count as sees_robot - R1 clip: 158 -> 89 false "looking" frames, phone clips unchanged; see docs/context/gaze.md
     shoulder_width_prior_m: 0.40
     person_height_prior_m: 1.70
     # Iris-position veto on head-only decisions - fitted on one labeled clip, see docs/context/gaze.md.

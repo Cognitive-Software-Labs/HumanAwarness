@@ -83,13 +83,40 @@ def detection_to_row(det, frame: int, timestamp_s: float, stamp_ns: int, aware_t
         "is_looking": is_looking(det, aware_threshold_deg),
         "awareness_value": _r(det.awareness_value) if det.track_id >= 0 else None,
         "awareness_confidence": _r(det.awareness_confidence) if det.track_id >= 0 else None,
+        "position_xy": [_r(det.position_x, 3), _r(det.position_y, 3)] if det.position_valid else None,
+        "position_std_m": _r(det.position_std_m, 3) if det.position_valid else None,
+        "position_method": det.position_method or None,
+        "velocity_xy": [_r(det.velocity_x, 3), _r(det.velocity_y, 3)] if det.velocity_valid else None,
+        "velocity_std_mps": _r(det.velocity_std_mps, 3) if det.velocity_valid else None,
+        "heading_deg": _r(det.heading_deg, 1) if det.heading_valid else None,
+        # Collision course (G4); None = unknown this frame.
+        "on_collision_course": bool(det.on_collision_course) if det.collision_valid else None,
+        "in_robot_path": bool(det.in_robot_path) if det.collision_valid else None,
+        "min_separation_m": _r(det.min_separation_m, 2) if det.collision_valid else None,
+        "time_to_min_separation_s": _r(det.time_to_min_separation_s, 1) if det.collision_valid else None,
     }
 
 
 def debug_lines(row: dict) -> list[str]:
     """The per-person numbers drawn under the bbox on annotated.mkv."""
-    if not row["head_pose_valid"]:
-        return []
+    lines = _head_lines(row) if row["head_pose_valid"] else []
+    if row.get("position_xy") is not None:
+        x, y = row["position_xy"]
+        motion = ""
+        if row.get("velocity_xy") is not None:
+            motion = f" v {math.hypot(*row['velocity_xy']):.2f}m/s"
+            if row.get("heading_deg") is not None:
+                motion += f" hdg {row['heading_deg']:.0f}"
+        lines.append(f"pos {x:.2f},{y:.2f} {row['position_method']}{motion}")
+    if row.get("on_collision_course") is not None:
+        flag = "ON COURSE" if row["on_collision_course"] else "clear"
+        if row.get("in_robot_path"):
+            flag += " in path"
+        lines.append(f"{flag} min {row['min_separation_m']:.1f}m @{row['time_to_min_separation_s']:.1f}s")
+    return lines
+
+
+def _head_lines(row: dict) -> list[str]:
     lines = [f"yaw {row['head_yaw_deg']:.0f} pitch {row['head_pitch_deg']:.0f} src {row['gaze_source']}"]
     if row["theta_to_robot_deg"] is not None:
         lines.append(f"theta {row['theta_to_robot_deg']:.1f} dist {row['distance_m']:.2f}m {row['distance_method']}")

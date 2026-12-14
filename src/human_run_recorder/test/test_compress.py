@@ -27,6 +27,10 @@ def det():
         iris_fixating=False, iris_yaw_deg=0.0, iris_offset=0.05, eyes_averted=False, distance_m=1.5,
         distance_method="shoulder_width", theta_to_robot_deg=12.0, sees_robot=True, direct_contact=False,
         awareness_value=0.7, awareness_confidence=0.4,
+        position_valid=True, position_x=1.5, position_y=-0.25, position_std_m=0.1, position_method="ground_plane",
+        velocity_valid=True, velocity_x=0.0, velocity_y=0.5, heading_valid=True, heading_deg=90.0, velocity_std_mps=0.05,
+        collision_valid=True, on_collision_course=False, in_robot_path=False, min_separation_m=2.5,
+        time_to_min_separation_s=1.0,
     )
 
 

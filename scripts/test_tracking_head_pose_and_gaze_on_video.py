@@ -22,6 +22,7 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -33,20 +34,28 @@ sys.path.insert(0, str(REPO_ROOT / "src" / "human_gaze"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_perception"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_awareness"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_visualization"))
+sys.path.insert(0, str(REPO_ROOT / "src" / "human_trajectory"))
 
 import cv2
+import numpy as np
 from ultralytics import YOLO
 
 from _video_rotation import ensure_upright
 from _yolo_tracking_adapter import yolo_result_to_detections
 from human_awareness.awareness import AwarenessAggregator, AwarenessCue
 from human_gaze.gaze_pipeline import GazePipeline
+from human_gaze.upscaler import CropUpscaler
 from human_head_pose.adapters import extract_head_crop
+from human_head_pose.camera_model import intrinsics_from_hfov, load_camera_info_yaml
 from human_head_pose.geometry import angle_to_camera_deg, bearing_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 from human_tracking.reid_embedder import ReIDEmbedder
 from human_tracking.track import ACTIVE, LOST_KALMAN
 from human_tracking.tracker import Tracker
+from human_trajectory import collision
+from human_trajectory.adapters import keypoints_measurement
+from human_trajectory.geometry import GROUND_PLANE, HEIGHT, SHOULDER_WIDTH, NoiseModel, Transform, static_camera_pose
+from human_trajectory.trajectory import TrajectoryTracker
 from human_visualization.overlay import PersonOverlay, draw_person
 
 def main():
@@ -63,6 +72,11 @@ def main():
     parser.add_argument("--conf", type=float, default=0.5)
     parser.add_argument("--reid-threshold", type=float, default=0.65)
     parser.add_argument("--camera-hfov-deg", type=float, default=70.0)
+    parser.add_argument(
+        "--camera-info-file", default=None,
+        help="camera calibration YAML (camera_calibration_parsers format, as camera_info_file in the nodes); "
+        "used by gaze and trajectory instead of the --camera-hfov-deg pinhole",
+    )
     parser.add_argument("--mp-min-head-px", type=float, default=80.0)
     parser.add_argument("--min-eye-px", type=float, default=12.0)
     parser.add_argument("--max-yaw-gaze-deg", type=float, default=45.0)
@@ -87,6 +101,25 @@ def main():
         "--head-only-extra-deg", type=float, default=35.0,
         help="widens sees_robot (not direct_contact) on head-only frames - see "
         "docs/context/gaze.md's 'head_only_extra_deg raised from 10.0 to 35.0'",
+    )
+    parser.add_argument(
+        "--head-upscaler", default=None,
+        help="super-resolution checkpoint (any spandrel-loadable .pth, e.g. ~/.cache/human_gaze/sr/"
+        "SwinIR-M_x4_classical.pth) applied to the head crop before MediaPipe/MobileGaze; off by default",
+    )
+    parser.add_argument("--upscaler-device", default="cuda:0")
+    parser.add_argument(
+        "--no-trajectory", action="store_true",
+        help="skip the trajectory stage (static rig: floor position, velocity, heading, collision course "
+        "with a robot standing at the rig's position) - same code as trajectory_node",
+    )
+    parser.add_argument("--person-radius-m", type=float, default=0.25)
+    parser.add_argument("--collision-margin-m", type=float, default=0.2)
+    parser.add_argument("--collision-horizon-s", type=float, default=5.0)
+    parser.add_argument(
+        "--head-only-max-below-deg", type=float, default=30.0,
+        help="head-only frames looking more than this below the robot (phone, table) never count as "
+        "sees_robot - see docs/context/gaze.md",
     )
     parser.add_argument(
         "--camera-offset-right-m", type=float, default=0.0,
@@ -152,6 +185,9 @@ def main():
         theta_contact_deg=args.theta_contact_deg,
         peripheral_buffer_deg=args.peripheral_buffer_deg,
         head_only_extra_deg=args.head_only_extra_deg,
+        head_only_max_below_deg=args.head_only_max_below_deg,
+        head_upscaler=(CropUpscaler(os.path.expanduser(args.head_upscaler), device=args.upscaler_device)
+                       if args.head_upscaler else None),
         camera_offset_right_m=args.camera_offset_right_m,
         camera_offset_down_m=args.camera_offset_down_m,
         camera_offset_forward_m=args.camera_offset_forward_m,
@@ -178,6 +214,24 @@ def main():
     frame_area = width * height
     dt_seconds = 1.0 / fps
     cap.release()
+
+    # Trajectory (G1-G4) on a static rig, as trajectory_node with world_frame:=none.
+    trajectory = None if args.no_trajectory else TrajectoryTracker()
+    camera_model = (
+        load_camera_info_yaml(args.camera_info_file).scaled_to(width, height) if args.camera_info_file else None
+    )
+    traj_intrinsics = camera_model or intrinsics_from_hfov(width, height, args.camera_hfov_deg)
+    traj_pose = static_camera_pose(args.camera_height_m, args.camera_pitch_deg)
+    traj_noise = NoiseModel(range_sigma_frac={GROUND_PLANE: 0.05, SHOULDER_WIDTH: 0.15, HEIGHT: 0.20})
+    static_robot = collision.RobotMotion(
+        traj_pose.apply([args.camera_offset_right_m, args.camera_offset_down_m, args.camera_offset_forward_m])[:2],
+        np.zeros(2), None, collision.STATIC,
+    )
+    collision_args = dict(
+        horizon_s=args.collision_horizon_s,
+        clearance_m=args.robot_radius_m + args.person_radius_m + args.collision_margin_m,
+    )
+    traj_merges = []
 
     writer = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*"avc1"), fps, (width, height))
     export_file = open(args.export_jsonl, "w") if args.export_jsonl else None
@@ -235,6 +289,7 @@ def main():
                     "iris_fixating": False, "distance_m": None, "theta_to_robot_deg": None,
                     "sees_robot": False, "direct_contact": False,
                     "iris_offset": None, "eyes_averted": False, "is_looking": False,
+                    "gaze_gate_reason": None, "eye_width_px": None, "raw_iris_yaw_deg": None,
                 }))
                 continue
 
@@ -246,7 +301,7 @@ def main():
             if t.state == ACTIVE:
                 gaze_result = gaze_pipeline.process_track(
                     track_id=t.track_id, frame=frame, keypoints=t.last_keypoints, head_yaw_deg=yaw,
-                    image_width=width, camera_hfov_deg=args.camera_hfov_deg,
+                    image_width=width, camera_hfov_deg=args.camera_hfov_deg, camera_model=camera_model,
                     timestamp_s=timestamp_s, dt_seconds=dt_seconds, head_pitch_deg=pitch,
                     bbox_xyxy=t.kalman.bbox, image_height=height,
                 )
@@ -261,6 +316,9 @@ def main():
                 geometric = gaze_result.geometric
                 iris_offset = gaze_result.iris_offset
                 eyes_averted = gaze_result.eyes_averted
+                gate_reason = gaze_result.gate_reason
+                eye_width_px = gaze_result.eye_width_px
+                raw_iris_yaw = gaze_result.raw_iris_yaw_deg
             else:
                 # LOST_KALMAN: no fresh crop this frame, so no new gaze
                 # attempt either - head-only fallback only, same reasoning
@@ -271,6 +329,7 @@ def main():
                 geometric = None
                 iris_offset = None
                 eyes_averted = False
+                gate_reason = eye_width_px = raw_iris_yaw = None
 
             sees_robot = geometric is not None and geometric.sees_robot
             direct_contact = geometric is not None and geometric.direct_contact
@@ -312,6 +371,7 @@ def main():
                 "theta_to_robot_deg": geometric.theta_to_robot_deg if geometric is not None else None,
                 "sees_robot": sees_robot, "direct_contact": direct_contact,
                 "iris_offset": iris_offset, "eyes_averted": eyes_averted, "is_looking": is_looking,
+                "gaze_gate_reason": gate_reason, "eye_width_px": eye_width_px, "raw_iris_yaw_deg": raw_iris_yaw,
             }))
 
         # Every published track, LOST_GALLERY included (no cue), so its state
@@ -325,6 +385,36 @@ def main():
         estimates = {tid: awareness.observe(tid, timestamp_s, awareness_cues.get(tid)) for tid in published_ids}
         awareness.prune(published_ids)
 
+        traj_rows = {}
+        if trajectory is not None:
+            for young_id, survivor_id in tracker.merged_ids.items():
+                if young_id not in published_ids and trajectory.merge(young_id, survivor_id):
+                    traj_merges.append((frame_count, young_id, survivor_id))
+            for t, _overlay, _row in pending_rows:
+                measurement = None
+                if t.state == ACTIVE:
+                    measurement = keypoints_measurement(
+                        t.last_keypoints, t.kalman.bbox, traj_intrinsics, traj_pose, Transform.identity(),
+                        traj_noise, 0.40, 1.70, 0.3,
+                    )
+                est = trajectory.update(t.track_id, timestamp_s, measurement)
+                course = collision.UNKNOWN
+                if est.position_valid and est.velocity_valid:
+                    velocity = (est.vx, est.vy) if est.moving else (0.0, 0.0)
+                    course = collision.assess((est.x, est.y), velocity, est.std_m, static_robot, **collision_args)
+                traj_rows[t.track_id] = {
+                    "position_xy": [round(est.x, 3), round(est.y, 3)] if est.position_valid else None,
+                    "position_std_m": round(est.std_m, 3) if est.position_valid else None,
+                    "position_method": est.method or None,
+                    "velocity_xy": [round(est.vx, 3), round(est.vy, 3)] if est.velocity_valid else None,
+                    "velocity_std_mps": round(est.velocity_std_mps, 3) if est.velocity_valid else None,
+                    "heading_deg": round(float(np.degrees(est.heading_rad)), 1) if est.heading_valid else None,
+                    "on_collision_course": course.on_course if course.valid else None,
+                    "min_separation_m": round(course.min_separation_m, 2) if course.valid else None,
+                    "time_to_min_separation_s": round(course.time_to_min_s, 1) if course.valid else None,
+                }
+            trajectory.prune(published_ids)
+
         for t, overlay, row in pending_rows:
             estimate = estimates[t.track_id]
             overlay.awareness = (estimate.value, estimate.confidence)
@@ -332,6 +422,7 @@ def main():
             if export_file is not None:
                 row["awareness_value"] = estimate.value
                 row["awareness_confidence"] = estimate.confidence
+                row.update(traj_rows.get(t.track_id, {}))
                 export_file.write(json.dumps(row) + "\n")
 
         writer.write(annotated)
@@ -352,6 +443,9 @@ def main():
     print(f"Frames with eyes judged averted (iris-position veto): {eyes_averted_frames}")
     print(f"Track-frames that fed awareness a cue: {awareness_cue_frames}")
     print(f"Awareness merges (frame, young id -> surviving id): {awareness_merges}")
+    if trajectory is not None:
+        print(f"Trajectory merges (frame, young id -> surviving id): {traj_merges}")
+        print(f"Trajectory rejections: {trajectory.rejections}")
     print(f"-> {out_path}")
 
 

@@ -549,11 +549,16 @@ class Tracker:
         frame_area: float,
         dt_seconds: float,
         frame_size: tuple[int, int] | None = None,
+        camera_motion=None,
     ) -> list[Track]:
         """`frame_size` is (width, height) in pixels; it is only needed by the
         edge-crop appearance gate (`edge_embedding_sides`) - without it, that
-        gate is inactive."""
+        gate is inactive. `camera_motion` (optional, a
+        camera_motion.PixelWarp from the previous frame to this one) moves
+        every track's box by the camera's own rotation before prediction."""
         self.veto_events = []
+        if camera_motion is not None:
+            self.apply_camera_motion(camera_motion)
         detections = suppress_contained_detections(detections, self.containment_suppression_threshold)
 
         for t in self.tracks:
@@ -847,6 +852,17 @@ class Tracker:
         self.merged_ids = {a: b for a, b in self.merged_ids.items() if b in live_ids}
         self._record_cooccurrence([t for t in self.tracks if t.seconds_since_last_seen == 0.0])
         return [t for t in self.tracks if t.is_published]
+
+    def apply_camera_motion(self, warp) -> None:
+        """Every track - gallery ones too, whose last box feeds the ReID
+        spatial gate - moves by the camera rotation `warp` describes."""
+        for t in self.tracks:
+            moved = warp.bbox(t.kalman.bbox)
+            if moved is not None:
+                t.kalman.move_to(moved)
+            last = warp.bbox(t.last_bbox)
+            if last is not None:
+                t.last_bbox = last
 
     def _record_cooccurrence(self, seen_this_frame: list[Track]) -> None:
         """Mark every pair of tracks matched to separate detections this frame

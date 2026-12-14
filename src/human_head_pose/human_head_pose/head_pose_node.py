@@ -17,6 +17,7 @@ they pass through unchanged with head_pose_valid=False.
 import message_filters
 import rclpy
 from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 
@@ -108,6 +109,8 @@ class HeadPoseNode(Node):
 
         out = PersonDetectionArray()
         out.header = image_msg.header
+        out.image_width = image_msg.width
+        out.image_height = image_msg.height
         for det, (bbox_xyxy, _keypoints), pose in zip(detections_msg.detections, bbox_keypoints, poses):
             det.head_pose_valid = pose is not None
             if pose is not None:
@@ -129,11 +132,11 @@ def main(args=None):
     node = HeadPoseNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from ros2 launch
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # the SIGINT handler may already have shut the context down
 
 
 if __name__ == "__main__":

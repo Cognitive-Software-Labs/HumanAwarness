@@ -1,10 +1,10 @@
 """ROS2 node: per-person awareness over time ("knows the robot is there"),
 the first dimension of stage D (docs/context/awareness.md).
 
-Subscribes to human_gaze's PersonDetectionArray and republishes it, one
-message out per message in with the same header, with `awareness_value` /
-`awareness_confidence` and the last evidence's source and age filled in for
-every tracked person (ACTIVE and LOST_*). Time comes from the header stamps,
+Subscribes to human_trajectory's PersonDetectionArray (human_gaze's, with
+positions added) and republishes it, one message out per message in with the
+same header, with `awareness_value` / `awareness_confidence` and the last
+evidence's source and age filled in for every tracked person (ACTIVE and LOST_*). Time comes from the header stamps,
 not the node clock, so a recorded stream gives the same result at any
 playback speed. Only an unstamped source (stamp 0) is timed by arrival
 instead.
@@ -22,6 +22,7 @@ import os
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from nav_msgs.msg import Odometry
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from human_awareness.adapters import (
@@ -49,7 +50,7 @@ class AwarenessNode(Node):
     def __init__(self):
         super().__init__("awareness_node")
 
-        self.declare_parameter("gazes_topic", "human_gaze/gazes")
+        self.declare_parameter("gazes_topic", "human_trajectory/people")
         self.declare_parameter("awareness_topic", "human_awareness/awareness")
         self.declare_parameter("tau_awareness_s", 20.0)
         self.declare_parameter("forget_delay_s", 4.0)
@@ -235,11 +236,11 @@ def main(args=None):
     node = AwarenessNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from ros2 launch
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # the SIGINT handler may already have shut the context down
 
 
 if __name__ == "__main__":

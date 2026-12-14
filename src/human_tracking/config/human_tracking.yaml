@@ -33,3 +33,15 @@ human_tracking_node:
     edge_embedding_sides: "off"
     edge_embedding_margin_px: 2.0
     edge_defers_reconcile_window: true
+
+    # Camera-motion compensation (G5): the camera's rotation between frames,
+    # read from tf (world_frame <- camera frame at each image stamp), moves
+    # every track's box before prediction, so a robot turn / head pan doesn't
+    # break IoU matching and mint new IDs. Rotation only: driving forward is
+    # left to the Kalman filter. Off without tf (warns once) or with
+    # cmc_source none / world_frame none. world_frame is a launch argument
+    # (human_tracking.launch.py, default odom; the bringup sets none for a webcam).
+    cmc_source: odom
+    camera_frame: ""  # "" = the image's header.frame_id
+    tf_timeout_s: 0.05
+    camera_hfov_deg: 70.0  # pinhole fallback until a camera_info arrives - keep equal to human_gaze.yaml / human_head_pose.yaml

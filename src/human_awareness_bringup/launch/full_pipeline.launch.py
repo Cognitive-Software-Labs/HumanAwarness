@@ -6,6 +6,7 @@
     ros2 launch human_awareness_bringup full_pipeline.launch.py image_topic:=/my_robot/camera/color/image_raw
     ros2 launch human_awareness_bringup full_pipeline.launch.py camera_info_topic:=/my_robot/camera/color/camera_info
     ros2 launch human_awareness_bringup full_pipeline.launch.py record:=true   # save the run for debugging
+    ros2 launch human_awareness_bringup full_pipeline.launch.py world_frame:=map ground_frame:=base_link
 
 Each stage is started through its own package's launch file, so it keeps its
 own default config (override a stage's yaml with that stage's launch file
@@ -16,6 +17,11 @@ Head pose and gaze read the lens calibration from the camera_info next to
 image_topic (e.g. /my_robot/camera/color/camera_info) unless
 camera_info_topic is given; with none they fall back to camera_hfov_deg as
 an undistorted pinhole (see docs/context/gaze.md).
+
+People's positions (human_trajectory) are placed in world_frame through tf
+(default odom; docs/context/trajectory.md). With webcam:=true there is no tf,
+so world_frame defaults to none there: the static camera height/tilt from
+robot_rig_file instead.
 """
 
 import os
@@ -25,7 +31,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, NotEqualsSubstitution
+from launch.substitutions import LaunchConfiguration, NotEqualsSubstitution, PythonExpression
 from launch_ros.actions import Node, SetParameter, SetRemap
 
 # The camera topic every stage's config subscribes to.
@@ -36,6 +42,7 @@ _STAGES = [
     ("human_tracking", "human_tracking.launch.py"),
     ("human_head_pose", "human_head_pose.launch.py"),
     ("human_gaze", "human_gaze.launch.py"),
+    ("human_trajectory", "human_trajectory.launch.py"),
     ("human_awareness", "human_awareness.launch.py"),
     ("human_visualization", "human_visualization.launch.py"),
 ]
@@ -88,7 +95,18 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "robot_rig_file",
             default_value=os.path.join(get_package_share_directory("human_gaze"), "config", "robot_rig.yaml"),
-            description="Your robot's camera height/tilt/offset calibration, passed to the gaze stage.",
+            description="Your robot's camera height/tilt/offset calibration, passed to the gaze and trajectory stages.",
+        ),
+        DeclareLaunchArgument(
+            "world_frame",
+            default_value="auto",
+            description="Frame for people's positions, via tf (e.g. odom, map). none = no tf, static rig from "
+            "robot_rig_file. auto: odom, or none with webcam:=true.",
+        ),
+        DeclareLaunchArgument(
+            "ground_frame",
+            default_value="base_footprint",
+            description="A tf frame whose z = 0 plane is the floor (gives the camera's height and tilt).",
         ),
         DeclareLaunchArgument(
             "record",
@@ -101,10 +119,26 @@ def generate_launch_description():
         DeclareLaunchArgument("run_name", default_value="", description="Run folder name (default: start time)."),
     ]
 
+    world_frame = LaunchConfiguration("world_frame")
+    resolved_world_frame = PythonExpression(
+        ["('none' if '", LaunchConfiguration("webcam"), "'.lower() == 'true' else 'odom') if '", world_frame,
+         "' == 'auto' else '", world_frame, "'"]
+    )
+    stage_arguments = {
+        "human_tracking": {"world_frame": resolved_world_frame},
+        "human_gaze": {"robot_rig_file": LaunchConfiguration("robot_rig_file")},
+        "human_trajectory": {
+            "robot_rig_file": LaunchConfiguration("robot_rig_file"),
+            "world_frame": resolved_world_frame,
+            "ground_frame": LaunchConfiguration("ground_frame"),
+        },
+    }
+
     pipeline = GroupAction(
         [SetRemap(src=_DEFAULT_IMAGE_TOPIC, dst=image_topic)]
-        # A global parameter: only head_pose_node and gaze_node declare it,
-        # and a value in their own yaml would still win.
+        # A global parameter: only human_tracking_node (camera-motion
+        # compensation), head_pose_node, gaze_node and trajectory_node declare it, and a value in their own yaml would
+        # still win.
         + [
             SetParameter(
                 "camera_info_topic",
@@ -113,11 +147,7 @@ def generate_launch_description():
             )
         ]
         + [
-            _include(
-                package,
-                launch_file,
-                {"robot_rig_file": LaunchConfiguration("robot_rig_file")} if package == "human_gaze" else None,
-            )
+            _include(package, launch_file, stage_arguments.get(package))
             for package, launch_file in _STAGES
         ]
         + [

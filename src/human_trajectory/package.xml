@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>human_trajectory</name>
+  <version>0.0.1</version>
+  <description>
+    Geometry and trajectory stage: each tracked person's position on the
+    floor in a world frame (odom, via tf), Kalman-filtered per track_id with
+    more uncertainty along the camera ray than across it, velocity and
+    heading over a time window, and implausible measurements rejected.
+  </description>
+  <maintainer email="lauramuresan420@gmail.com">Laura</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <depend>rclpy</depend>
+  <depend>human_awareness_msgs</depend>
+  <depend>human_head_pose</depend>
+  <depend>tf2_ros</depend>
+  <depend>nav_msgs</depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

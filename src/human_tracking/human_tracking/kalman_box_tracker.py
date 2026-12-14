@@ -73,6 +73,11 @@ class KalmanBoxTracker:
         self.x[:4] = _bbox_to_measurement(bbox_xyxy)
         self.P = np.eye(_STATE_DIM) * 100.0
 
+    def move_to(self, bbox_xyxy: tuple[float, float, float, float]) -> None:
+        """Move the box without a measurement (camera-motion compensation):
+        position and size change, velocity and uncertainty don't."""
+        self.x[:4] = _bbox_to_measurement(bbox_xyxy)
+
     @property
     def bbox(self) -> tuple[float, float, float, float]:
         return _state_to_bbox(self.x)

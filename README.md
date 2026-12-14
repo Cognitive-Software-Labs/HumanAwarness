@@ -30,6 +30,13 @@ See `CLAUDE.md` for a running index of what's been built, and
   for gaze/awareness and ReID identity against real footage, scored
   against exported predictions for precision/recall and false-merge/
   ID-switch counts. See `docs/context/labeling_tool.md`.
+- **geometry + trajectory** — each tracked person's position on the floor
+  in `odom` (camera pose from tf, so the robot's own motion is taken out),
+  Kalman-filtered per track_id, with velocity and heading over the last
+  2 s, implausible jumps rejected, and a flag for people on a collision
+  course with the robot's planned path (`human_trajectory` package,
+  `trajectory_node`). Tracking compensates the camera's rotation (from tf)
+  so a robot turn keeps IDs. See `docs/context/trajectory.md`.
 - **awareness over time** — the first per-person state (stage D): for each
   track_id, a value + confidence for "knows the robot is there", rising
   within about a second while the gaze stage says the person sees the
@@ -43,8 +50,9 @@ See `CLAUDE.md` for a running index of what's been built, and
   to watch in `rqt_image_view` / RViz2 / Foxglove (`human_visualization`
   package, `visualization_node`). See `docs/context/visualization.md`.
 - **run recorder** — `record:=true` keeps each live run (video, per-person
-  numbers, logs, params, problem markers) in its own folder, ready for the
-  review tool (`human_run_recorder` package). See
+  numbers, logs, params, problem markers, and a rosbag of tf/odometry/plan
+  and every stage's output for replaying trajectory and awareness) in its
+  own folder, ready for the review tool (`human_run_recorder` package). See
   `docs/context/run_recorder.md`.
 
 ## Setup
@@ -110,13 +118,16 @@ avoids Ultralytics' online check stalling on a network without internet.
 ros2 launch human_awareness_bringup full_pipeline.launch.py viewer:=true
 ```
 
-Starts all six stages below plus, with `viewer:=true`, a window showing what
+Starts all seven stages below plus, with `viewer:=true`, a window showing what
 the robot sees with each person's box, id, LOOKING / NOT LOOKING and
 awareness drawn on. Other arguments:
 - `image_topic:=/your/camera/topic` if the robot's camera doesn't publish on
   `/camera/image_raw`.
 - `webcam:=true` to use a laptop webcam (`webcam_device:=N` to pick one).
 - `robot_rig_file:=...` for your robot's calibration.
+- `world_frame:=odom|map|none` and `ground_frame:=...` for where people's
+  positions go (default `odom` via tf; `none`, the default with
+  `webcam:=true`, uses the static camera height/tilt instead).
 - `record:=true` to save the run for debugging (see "Recording a live run"
   below).
 
@@ -184,6 +195,12 @@ ros2 launch human_tracking human_tracking.launch.py \
 ros2 run human_tracking human_tracking_node --ros-args \
   -p device:=cuda:0 -p reid_threshold:=0.6
 ```
+
+Camera-motion compensation: the camera's rotation between frames is read
+from tf (`world_frame`, default `odom`, at each image stamp) and every
+track's box is moved by it before matching, so a robot turn or head pan
+doesn't lose people or mint new IDs. Without tf it warns once and runs
+without; `world_frame:=none` (a launch argument) turns it off.
 
 `device` controls the OSNet ReID embedder (`cpu` by default); `cuda:0`
 gives a 5-7x speedup with identical tracking results if a GPU is
@@ -302,7 +319,66 @@ own default is now 12px, lowered against real handheld footage — see
 labeled footage) were
 both measured stricter/looser in practice than they looked on paper —
 check that section before trusting either default on your own camera.
+A head-only frame looking more than 30° below the robot
+(`head_only_max_below_deg`: a phone, the table) never counts as seeing it;
+on the first labeled R1 clip that removed 59 of 158 false "looking" frames
+at no cost on the phone clips.
+Super-resolving the head crop before the eye stage (SwinIR / Real-ESRGAN via
+`spandrel`) was tested and is off by default: it didn't make the eye stage
+usable at 4-5 m, and the GAN model invents eye detail. To try it offline:
+`pip install spandrel`, put a checkpoint in `~/.cache/human_gaze/sr/`, and
+pass `--head-upscaler <path.pth>` to
+`scripts/test_tracking_head_pose_and_gaze_on_video.py`.
 (Default params live in `src/human_gaze/config/human_gaze.yaml`.)
+
+### geometry + trajectory (position, velocity, heading)
+
+```bash
+ros2 launch human_trajectory human_trajectory.launch.py                    # positions in odom, via tf
+ros2 launch human_trajectory human_trajectory.launch.py world_frame:=none  # no tf: static rig (webcam)
+```
+
+Subscribes to `gaze_node`'s output (`human_gaze/gazes`) and publishes
+`human_trajectory/people`: the same messages with each tracked person's
+position on the floor (`position_x/y`, in the array's `position_frame`),
+`velocity_x/y`, `speed_mps` and `heading_deg`.
+
+- The camera's pose comes from tf at each frame's stamp: camera ->
+  `ground_frame` (`base_footprint`, on the floor) -> `world_frame`
+  (`odom`). The robot's own motion is taken out, so a person standing still
+  stays still while the robot drives.
+- Distance comes from the ankles on the floor, else shoulder width, else
+  bbox height.
+- Each `track_id` has a Kalman filter that trusts the bearing far more
+  than the range. Velocity and heading are taken over the last 2 s, and
+  heading is only reported above 0.15 m/s.
+- A measurement more than 15 m away, or more than 2 m from where the person
+  was expected, is rejected.
+- Fields are only valid on a frame where the person was actually measured.
+- Collision course: each person's motion is run against the robot's
+  planned path (`nav_msgs/Path` on `path_topic`, default Nav2's `/plan`)
+  over the next 5 s, or against the robot's own motion from tf without a
+  plan. Sets `on_collision_course`, `in_robot_path` (standing in the
+  robot's way), `min_separation_m` and `time_to_min_separation_s`;
+  `robot_motion_source` on the array says what the robot's motion came
+  from. Unknown until the person has a velocity (1 s); a person only
+  counts as moving when the speed clears its own noise (3 standard errors,
+  `velocity_std_mps`) and stays under 3 m/s.
+
+The full-chain video script runs this stage offline on a static rig and
+exports positions, velocities and collision flags per row
+(`--camera-info-file` for a calibrated or fisheye lens). On the R1
+recordings the uncalibrated lens makes every distance about twice too long
+— calibrate the R1 camera first.
+
+Without tf (`world_frame:=none`) it uses `camera_height_m` /
+`camera_pitch_deg` from `robot_rig.yaml`, positions in `camera_ground`.
+Details and parameters: `docs/context/trajectory.md`
+(`src/human_trajectory/config/human_trajectory.yaml`).
+
+```bash
+PYTHONPATH=src/human_trajectory python3 -m pytest src/human_trajectory/test -q
+```
 
 ### awareness over time
 
@@ -310,8 +386,10 @@ check that section before trusting either default on your own camera.
 ros2 launch human_awareness human_awareness.launch.py
 ```
 
-Subscribes to `gaze_node`'s output (`gazes_topic`, default
-`human_gaze/gazes`) — run it after the four nodes above. Publishes
+Subscribes to `trajectory_node`'s output (`gazes_topic`, default
+`human_trajectory/people`: gaze's output with positions added) — run it
+after the five nodes above, or set `gazes_topic:=human_gaze/gazes` to skip
+the trajectory stage. Publishes
 `human_awareness/awareness`: the same `PersonDetectionArray`, one message
 per input message with the same header, with `awareness_value` and
 `awareness_confidence` (both 0..1) filled in for every tracked person,
@@ -433,9 +511,20 @@ Saves the run to `~/human_awareness_runs/<date_time>/` (`runs_dir:=`,
 `run_name:=` to change): `camera.mkv` (the frames the pipeline processed),
 `annotated.mkv` (overlay + each person's head yaw, gaze source, angle to the
 robot, distance, iris offset and why iris did or didn't run),
-`predictions.jsonl`, `markers.jsonl`, `rosout.log`, `params.yaml` and
-`meta.json` (git commit, fps, frame count). Stop with Ctrl+C; the videos
-stay readable even if the run crashes.
+`predictions.jsonl`, `markers.jsonl`, `rosout.log`, `params.yaml`,
+`meta.json` (git commit, fps, frame count) and `bag/`, a rosbag of tf,
+odometry, the plan, camera_info and every stage's output (no images). Stop
+with Ctrl+C; the videos stay readable even if the run crashes.
+
+The bag lets a run be replayed through the stages after the image models,
+e.g. trajectory with changed parameters, side by side with the live output:
+
+```bash
+ros2 run human_trajectory trajectory_node --ros-args \
+    --params-file src/human_trajectory/config/human_trajectory.yaml \
+    -p world_frame:=odom -r human_trajectory/people:=replay/people
+ros2 bag play ~/human_awareness_runs/<run>/bag --topics /human_gaze/gazes /tf /tf_static /odom /plan
+```
 
 Old runs are compressed, never deleted: when a new run starts, every earlier
 one is shrunk in the background at low CPU priority (videos to H.264, about

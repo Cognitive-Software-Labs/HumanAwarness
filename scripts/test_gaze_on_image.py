@@ -67,6 +67,11 @@ def main():
     parser.add_argument("--peripheral-buffer-deg", type=float, default=5.0)
     parser.add_argument("--head-only-extra-deg", type=float, default=35.0)
     parser.add_argument(
+        "--head-only-max-below-deg", type=float, default=30.0,
+        help="head-only frames looking more than this below the robot (phone, table) never count as "
+        "sees_robot - see docs/context/gaze.md",
+    )
+    parser.add_argument(
         "--camera-offset-right-m", type=float, default=0.0,
         help="robot center's position relative to the camera, along the camera's own axes - "
         "see src/human_gaze/config/robot_rig.yaml",
@@ -106,6 +111,7 @@ def main():
         theta_contact_deg=args.theta_contact_deg,
         peripheral_buffer_deg=args.peripheral_buffer_deg,
         head_only_extra_deg=args.head_only_extra_deg,
+        head_only_max_below_deg=args.head_only_max_below_deg,
         camera_offset_right_m=args.camera_offset_right_m,
         camera_offset_down_m=args.camera_offset_down_m,
         camera_offset_forward_m=args.camera_offset_forward_m,
