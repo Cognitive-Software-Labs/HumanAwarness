@@ -5,17 +5,55 @@ awareness_node:
     # Forgetting, from memory research (docs/context/awareness.md "Forgetting timescale"):
     # a just-seen object is held without loss for ~4 s (Zhang & Luck 2009), and an
     # unrehearsed short-term memory is gone after ~18-30 s (Peterson & Peterson 1959).
-    forget_delay_s: 4.0  # no forgetting at all for this long after the last sighting
+    forget_delay_s: 4.0  # no forgetting at all for this long after the last evidence (sighting, gesture, reaction)
     tau_awareness_s: 20.0  # then fades with this time constant (half-life ~14 s); design doc had 8.0
-    cue_max_age_s: 0.5  # a gaze cue counts for at most this long after its frame
+    cue_max_age_s: 0.5  # a gaze cue (and the proximity prior) counts for at most this long after its frame
     init_value: 0.5  # a new track_id starts at "don't know" (confidence 0)
     # Not in the design doc - see docs/context/awareness.md.
     rise_time_s: 0.5  # time constant of the rise while seeing the robot, at weight 1
     confidence_time_s: 2.0  # time constant of confidence build-up while in view, at weight 1
-    # Per-source weights (the design doc's fusion_weights): iris readings count double head-only ones.
-    weight_iris: 1.0
-    weight_head: 0.5
+    # The design doc's fusion_weights: the weight of every evidence source (iris,
+    # head, gesture, reaction, proximity prior) in one file. "" = the installed
+    # config/fusion_weights.yaml.
+    fusion_weights_file: ""
     # How far back each person's observations are kept so a merge (human_tracking
     # folding a short-lived track into an older identity) can replay them onto the
-    # older one. Must cover the tracker's reconcile_window_s (1.5) plus confirmation.
+    # older one, and a reaction can be applied from when it started. Must cover the
+    # tracker's reconcile_window_s (1.5) plus confirmation, and reaction_window_s.
     merge_history_s: 5.0
+
+    # --- Robot motion (proximity prior and movement reactions) ---
+    # Any nav_msgs/Odometry topic (pose in the odometry frame, twist in the robot's
+    # own frame). "" = no odometry: the prior and reactions are off. Without fresh
+    # odometry at a frame's stamp they are off for that frame (never guessed).
+    odom_topic: odom
+    odom_max_age_s: 0.2  # odometry must be within this of a frame's header stamp
+    robot_moving_speed_mps: 0.1  # "the robot is moving": linear speed at or above this
+    camera_yaw_deg: 0.0  # camera heading in the robot's frame, + = turned left (0 = looks forward)
+
+    # --- Proximity prior (AW-13): weak, slow pull up while the robot is close and moving ---
+    prior_max_distance_m: 1.5  # person-to-robot distance_m below this
+    prior_max_value: 0.55  # the prior alone never takes the value above this; kept below the 0.6 "aware" threshold
+
+    # --- Gesture toward the robot (AW-12b): raised hand / wave, strong evidence ---
+    gesture_min_frames: 3  # consecutive frames the raised hand must hold
+    gesture_max_gap_s: 0.5  # a longer gap between frames restarts the count
+    gesture_max_theta_deg: 45.0  # must face the robot: theta_to_robot_deg at most this on every frame
+    gesture_min_keypoint_conf: 0.5  # nose, shoulders, and the arm's shoulder/elbow/wrist
+    gesture_min_raise_sw: 0.3  # wrist above the shoulder by at least this many shoulder widths
+    gesture_head_clearance_sw: 0.7  # wrist at least this many shoulder widths from the nose (not phone/face/hair)
+
+    # --- Movement reaction (AW-12a): slowed down / stepped aside, weak, retroactive ---
+    reaction_window_s: 2.0  # compares the first half of this window with the second
+    reaction_min_samples_per_half: 4
+    reaction_max_gap_s: 0.5  # a longer gap between frames restarts the history
+    reaction_max_distance_m: 3.0  # robot within this of the person when the reaction starts
+    reaction_min_walk_speed_mps: 0.6  # slow-down: walking at least this fast before...
+    reaction_slow_down_ratio: 0.3  # ...and at most this fraction of that speed after
+    reaction_deviation_min_m: 0.3  # sidestep: moved this far away from the robot's path in the second half
+    reaction_path_half_width_m: 0.6  # sidestep: was within this of the robot's line of travel
+    # Distance methods trusted for positions. Shoulder-width and height distances
+    # jump when a person turns, which looks like walking; ankle-based ground_plane
+    # doesn't. Simulated 5% per-frame distance noise gave no false reaction in
+    # 2400 s of approach, 10% gave one every ~47 s.
+    reaction_distance_methods: [ground_plane]

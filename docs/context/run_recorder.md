@@ -50,6 +50,11 @@ Code: `src/human_run_recorder/human_run_recorder/`:
   ```
 - **Score it**: label in the same tool, then
   `python3 scripts/score_predictions.py ~/human_awareness_runs/<run>/predictions.jsonl`.
+  Each row already carries `awareness_value` / `awareness_confidence`
+  (`None` only for an untracked detection), so a run can also be scored
+  for awareness against "the moment this person noticed the robot" labels
+  (AW-16, the tool's `o`/`O`/`U` keys; see `labeling_tool.md`, "Awareness
+  labels").
 - **Re-run with other parameters**:
   `scripts/test_tracking_head_pose_and_gaze_on_video.py` on `camera.mkv`
   with the changed flags (and the R1 rig flags, see README; the script

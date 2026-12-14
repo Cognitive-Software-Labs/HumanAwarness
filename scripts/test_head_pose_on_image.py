@@ -3,12 +3,12 @@
 save annotated results. No ROS2 required - exercises the same logic as
 head_pose_node, just without the ROS wiring.
 
-Primarily for empirically checking 6DRepNet360's yaw sign convention (see
-docs/context/head_pose.md's "Not done yet") before trusting gaze_robot_deg's
-sign in the real node: take a photo of yourself turning your head a known
-way (e.g. to your own right) at a known rough position in frame, and check
-that head_yaw_deg and gaze_robot_deg move the direction the design doc
-predicts.
+Primarily for empirically checking 6DRepNet360's angle conventions (see
+docs/context/head_pose.md): take a photo of yourself turning your head a
+known way (e.g. to your own right) at a known rough position in frame, and
+check that head_yaw_deg/head_pitch_deg move the expected direction and that
+gaze_robot_deg (the 3D angle to the camera) stays near 0 when looking into
+the lens anywhere in frame.
 
 Usage:
     source .venv/bin/activate
@@ -27,7 +27,7 @@ import cv2
 from ultralytics import YOLO
 
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg, bearing_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -114,7 +114,7 @@ def main():
             else:
                 pitch, yaw, roll = pose
                 bearing = bearing_deg((x1 + x2) / 2.0, image_width, args.camera_hfov_deg)
-                gaze = gaze_robot_deg(yaw, bearing)
+                gaze = angle_to_camera_deg(yaw, pitch)
                 label = f"yaw {yaw:.0f} pitch {pitch:.0f} roll {roll:.0f} | bearing {bearing:.0f} gaze {gaze:.0f}"
             cv2.putText(
                 annotated, label, (int(x1), max(int(y1) - 10, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 0), 2

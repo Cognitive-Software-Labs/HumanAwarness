@@ -42,7 +42,7 @@ from _yolo_tracking_adapter import yolo_result_to_detections
 from human_awareness.awareness import AwarenessAggregator, AwarenessCue
 from human_gaze.gaze_pipeline import GazePipeline
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg, bearing_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 from human_tracking.reid_embedder import ReIDEmbedder
 from human_tracking.track import ACTIVE, LOST_KALMAN
@@ -71,8 +71,9 @@ def main():
         "--aware-threshold-deg",
         type=float,
         default=45.0,
-        help="|gaze_robot_deg| at or under this is labeled 'LOOKING AT ROBOT' - the flat phase-1 demo "
-        "threshold, shown alongside the phase-2 geometric decision for comparison (see docs/context/gaze.md)",
+        help="gaze_robot_deg (the 3D angle to the camera) at or under this is labeled 'LOOKING AT ROBOT' "
+        "on frames where the phase-2 geometric decision has no distance estimate - the flat phase-1 "
+        "fallback (see docs/context/gaze.md)",
     )
     parser.add_argument(
         "--camera-height-m", type=float, default=1.2,
@@ -231,7 +232,7 @@ def main():
                     "bbox": [x1, y1, x2, y2], "head_pose_valid": False,
                     "head_yaw_deg": None, "head_pitch_deg": None, "bearing_deg": None,
                     "head_only_gaze_robot_deg": None, "gaze_robot_deg": None, "gaze_source": None,
-                    "iris_fixating": False, "distance_m": None,
+                    "iris_fixating": False, "distance_m": None, "theta_to_robot_deg": None,
                     "sees_robot": False, "direct_contact": False,
                     "iris_offset": None, "eyes_averted": False, "is_looking": False,
                 }))
@@ -240,12 +241,12 @@ def main():
             tracked_pose_frames += 1
             pitch, yaw, _roll = pose
             bearing = bearing_deg((x1 + x2) / 2.0, width, args.camera_hfov_deg)
-            head_only_gaze = gaze_robot_deg(yaw, bearing)
+            head_only_gaze = angle_to_camera_deg(yaw, pitch)
 
             if t.state == ACTIVE:
                 gaze_result = gaze_pipeline.process_track(
                     track_id=t.track_id, frame=frame, keypoints=t.last_keypoints, head_yaw_deg=yaw,
-                    bbox_center_x=(x1 + x2) / 2.0, image_width=width, camera_hfov_deg=args.camera_hfov_deg,
+                    image_width=width, camera_hfov_deg=args.camera_hfov_deg,
                     timestamp_s=timestamp_s, dt_seconds=dt_seconds, head_pitch_deg=pitch,
                     bbox_xyxy=t.kalman.bbox, image_height=height,
                 )
@@ -280,7 +281,7 @@ def main():
             # is only a fallback for frames where phase 2 couldn't run at
             # all (no confident reference pixel/distance this frame).
             # The veto already cleared sees_robot; this also covers the flat fallback.
-            is_looking = (sees_robot if has_geometric else abs(gaze) <= args.aware_threshold_deg) and not eyes_averted
+            is_looking = (sees_robot if has_geometric else gaze <= args.aware_threshold_deg) and not eyes_averted
             if is_looking:
                 looking_frames += 1
             if sees_robot:
@@ -308,6 +309,7 @@ def main():
                 "head_only_gaze_robot_deg": head_only_gaze, "gaze_robot_deg": gaze, "gaze_source": source,
                 "iris_fixating": iris_fixating,
                 "distance_m": geometric.distance_m if geometric is not None else None,
+                "theta_to_robot_deg": geometric.theta_to_robot_deg if geometric is not None else None,
                 "sees_robot": sees_robot, "direct_contact": direct_contact,
                 "iris_offset": iris_offset, "eyes_averted": eyes_averted, "is_looking": is_looking,
             }))
@@ -344,7 +346,7 @@ def main():
     print(f"Of those, iris was fixating: {fixating_frames}, iris actually sourced gaze: {iris_sourced_frames}")
     print(
         f"Labeled 'LOOKING AT ROBOT' (phase-2 sees_robot when a distance estimate was available, "
-        f"else the flat phase-1 |gaze| <= {args.aware_threshold_deg}deg fallback): {looking_frames}"
+        f"else the flat phase-1 gaze_robot_deg <= {args.aware_threshold_deg}deg fallback): {looking_frames}"
     )
     print(f"sees_robot: {sees_robot_frames}, direct_contact: {direct_contact_frames}")
     print(f"Frames with eyes judged averted (iris-position veto): {eyes_averted_frames}")

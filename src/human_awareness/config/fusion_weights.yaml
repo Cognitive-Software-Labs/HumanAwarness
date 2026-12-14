@@ -1,0 +1,26 @@
+# fusion_weights (design doc, D · Aggregation; requirement AW-14): the weight
+# of every awareness evidence source, in one file. awareness_node reads it
+# from its `fusion_weights_file` parameter (default: this file, installed
+# under share/human_awareness/config). Every key below is required, and an
+# unknown key is an error, so a typo can't silently fall back to a default.
+# See docs/context/awareness.md for what each weight does.
+
+# Gaze sources (`sees_robot` from human_gaze, by `gaze_source`). Each scales,
+# together: the rise rate while seeing the robot (time constant
+# rise_time_s / w), how far "not looking" pulls the value down (toward
+# (1 - w) * init_value), and the confidence build-up. Range (0, 1].
+iris: 1.0  # iris readings count double head-only ones (design doc premise, not measured)
+head: 0.5
+
+# Events: one-off evidence at a stamp. Each closes this fraction of the
+# value's (and confidence's) gap to 1, and restarts the forget_delay_s hold.
+# Range [0, 1]; 0 turns the source off.
+gesture: 0.6   # raised hand toward the robot, facing it, >= gesture_min_frames frames: strong
+reaction: 0.15 # slowed down / stepped aside while the robot moved close and toward them: weak
+
+# Proximity prior (robot within prior_max_distance_m and moving): a slow pull
+# toward prior_max_value at rate w / rise_time_s (0.1 -> time constant 5 s),
+# added to whatever the gaze cue does; it never lowers the value and never
+# raises confidence. Against a head-only "not looking" it settles at ~0.49,
+# against an iris "not looking" at ~0.44 (unknown). Range [0, 1]; 0 = off.
+proximity_prior: 0.1

@@ -8,7 +8,15 @@ gaze_node:
     mediapipe_model_path: ""
     device: cpu
     min_keypoint_conf: 0.3
-    camera_hfov_deg: 70.0
+    camera_hfov_deg: 70.0  # pinhole fallback, used only until a camera_info arrives (or with none) - keep equal in human_gaze.yaml / human_head_pose.yaml
+    # Camera intrinsics (K + lens distortion), so angles stay right across a
+    # wide/fisheye lens (docs/context/gaze.md, "Camera model"). Read from
+    # camera_info_topic - not set here: defaults to the camera_info next to
+    # image_topic after remapping (/camera/image_raw -> /camera/camera_info).
+    # Override with full_pipeline.launch.py camera_info_topic:=..., or by
+    # adding it here (which then wins over the launch argument).
+    camera_info_file: ""  # absolute path to a calibration YAML (cameracalibrator format); if set, used instead of the topic
+    image_is_rectified: false  # true if image_topic is already rectified (image_rect): use camera_info's P, no distortion
     head_k_h: 0.8
     head_scale_alpha: 1.7
     crop_margin: 0.2

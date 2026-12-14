@@ -21,6 +21,14 @@ every frame:
   (label is "looking" / "not_looking" / "unsure" - the last for frames
   where it genuinely can't be judged by eye, e.g. face not visible at all,
   so they're excluded from scoring rather than counted as a miss either way).
+- `notice_labels` (AW-16, optional - files without it load as empty):
+  ground truth for awareness, keyed by person_id (the identity_segments'
+  real-person ids, so one person split across two track_ids has one label).
+  Each is {status, frame, timestamp_s, stamp_ns}: status "noticed" with the
+  frame at which the person noticed the robot, or "never" (never noticed it
+  while in the clip) / "unsure" (excluded from scoring), with frame None.
+  timestamp_s / stamp_ns are copied from the predictions at that frame for
+  reference; the scorer re-reads times from the predictions themselves.
 """
 
 import gzip
@@ -31,6 +39,29 @@ from pathlib import Path
 GAZE_LOOKING = "looking"
 GAZE_NOT_LOOKING = "not_looking"
 GAZE_UNSURE = "unsure"
+
+NOTICE_NOTICED = "noticed"
+NOTICE_NEVER = "never"
+NOTICE_UNSURE = "unsure"
+NOTICE_STATUSES = (NOTICE_NOTICED, NOTICE_NEVER, NOTICE_UNSURE)
+
+# A row counts as "aware" once awareness_value >= this with
+# awareness_confidence >= the minimum (design doc's min_confidence, 0.3):
+# shared by the scorer and the review tool's w/W jumps.
+DEFAULT_AWARE_THRESHOLD = 0.6
+DEFAULT_MIN_AWARE_CONFIDENCE = 0.3
+
+
+def row_is_aware(row: dict, threshold: float = DEFAULT_AWARE_THRESHOLD,
+                 min_confidence: float = DEFAULT_MIN_AWARE_CONFIDENCE) -> bool | None:
+    """True/False for a row's awareness against the threshold, None if the
+    row carries no awareness (older exports, head-pose-only script, or an
+    untracked detection)."""
+    value = row.get("awareness_value")
+    if value is None:
+        return None
+    confidence = row.get("awareness_confidence") or 0.0
+    return value >= threshold and confidence >= min_confidence
 
 
 def resolve_predictions_path(jsonl_path) -> Path:
@@ -90,10 +121,30 @@ class GazeInterval:
 
 
 @dataclass
+class NoticeLabel:
+    status: str  # one of NOTICE_STATUSES
+    frame: int | None = None  # set only for "noticed"
+    timestamp_s: float | None = None
+    stamp_ns: int | None = None
+
+
+_NOTICE_PRIORITY = {NOTICE_NOTICED: 2, NOTICE_UNSURE: 1, NOTICE_NEVER: 0}
+
+
+def combine_notice(a: NoticeLabel, b: NoticeLabel) -> NoticeLabel:
+    """Two labels for what turns out to be the same person: having noticed
+    in either part wins (the earliest moment), then unsure, then never."""
+    if a.status == b.status == NOTICE_NOTICED:
+        return a if a.frame <= b.frame else b
+    return a if _NOTICE_PRIORITY[a.status] >= _NOTICE_PRIORITY[b.status] else b
+
+
+@dataclass
 class Labels:
     video: str
     identity_segments: list = field(default_factory=list)  # list[IdentitySegment]
     gaze_labels: dict = field(default_factory=dict)  # track_id (str) -> list[GazeInterval]
+    notice_labels: dict = field(default_factory=dict)  # person_id -> NoticeLabel
 
     @classmethod
     def load_or_init(cls, path: Path, predictions_by_frame: dict, video: str) -> "Labels":
@@ -105,6 +156,9 @@ class Labels:
                 gaze_labels={
                     tid: [GazeInterval(**iv) for iv in intervals]
                     for tid, intervals in raw.get("gaze_labels", {}).items()
+                },
+                notice_labels={
+                    pid: NoticeLabel(**notice) for pid, notice in raw.get("notice_labels", {}).items()
                 },
             )
             labels._fill_missing_identity_segments(predictions_by_frame)
@@ -150,7 +204,10 @@ class Labels:
         into [old_start, split_frame-1] (keeps its person_id) and
         [split_frame, old_end] (gets new_person_id). Returns False if
         split_frame isn't strictly inside an existing segment (nothing to
-        split, e.g. split_frame is already a segment's start)."""
+        split, e.g. split_frame is already a segment's start). A "noticed"
+        label of the old person_id at or after split_frame, on a track that
+        no longer covers that frame under the old id, moves to the new one
+        if it has none."""
         seg = self.segment_for(track_id, split_frame)
         if seg is None or split_frame <= seg.start_frame:
             return False
@@ -160,15 +217,58 @@ class Labels:
             IdentitySegment(track_id=track_id, start_frame=split_frame, end_frame=old_end,
                              person_id=new_person_id)
         )
+        old_notice = self.notice_labels.get(seg.person_id)
+        if (old_notice is not None and old_notice.status == NOTICE_NOTICED
+                and split_frame <= old_notice.frame <= old_end
+                and not self._person_covers(seg.person_id, old_notice.frame)
+                and new_person_id not in self.notice_labels):
+            self.notice_labels[new_person_id] = self.notice_labels.pop(seg.person_id)
         return True
+
+    def _person_covers(self, person_id: str, frame: int) -> bool:
+        return any(s.person_id == person_id and s.start_frame <= frame <= s.end_frame
+                   for s in self.identity_segments)
 
     def set_person_id(self, track_id: int, frame: int, new_person_id: str) -> None:
         """Renames the person_id of whichever segment covers (track_id,
         frame) - the "these two track_ids are actually the same person"
         correction (set both to the same person_id)."""
         seg = self.segment_for(track_id, frame)
-        if seg is not None:
-            seg.person_id = new_person_id
+        if seg is None:
+            return
+        old_person_id = seg.person_id
+        seg.person_id = new_person_id
+        # The notice label follows the person: once no segment uses the old
+        # id any more, its label moves (or combines) onto the new id.
+        old_notice = self.notice_labels.get(old_person_id)
+        if old_notice is None or old_person_id == new_person_id:
+            return
+        if any(s.person_id == old_person_id for s in self.identity_segments):
+            return
+        del self.notice_labels[old_person_id]
+        existing = self.notice_labels.get(new_person_id)
+        self.notice_labels[new_person_id] = old_notice if existing is None else combine_notice(existing, old_notice)
+
+    def set_notice(self, person_id: str, status: str, frame: int | None = None,
+                   timestamp_s: float | None = None, stamp_ns: int | None = None) -> NoticeLabel:
+        """Sets (overwrites) a person's AW-16 label. `frame` is required for
+        "noticed" and dropped for the other statuses."""
+        if status not in NOTICE_STATUSES:
+            raise ValueError(f"unknown notice status {status!r}")
+        if status == NOTICE_NOTICED:
+            if frame is None:
+                raise ValueError("a 'noticed' label needs the frame it happened at")
+            notice = NoticeLabel(status, int(frame), timestamp_s, stamp_ns)
+        else:
+            notice = NoticeLabel(status)
+        self.notice_labels[person_id] = notice
+        return notice
+
+    def clear_notice(self, person_id: str) -> bool:
+        return self.notice_labels.pop(person_id, None) is not None
+
+    def notice_for(self, person_id: str) -> NoticeLabel | None:
+        return self.notice_labels.get(person_id)
 
     def set_gaze_label(self, track_id: int, frame: int, label: str) -> None:
         """Extends the open interval for this track if its label already
@@ -230,5 +330,6 @@ class Labels:
             "gaze_labels": {
                 tid: [asdict(iv) for iv in intervals] for tid, intervals in self.gaze_labels.items()
             },
+            "notice_labels": {pid: asdict(n) for pid, n in sorted(self.notice_labels.items())},
         }
         path.write_text(json.dumps(payload, indent=2))

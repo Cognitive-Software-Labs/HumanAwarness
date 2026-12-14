@@ -37,6 +37,72 @@ below for why.) Three pieces:
   frame ranges of every disagreement so you can jump straight back into the
   review tool instead of re-scrubbing a whole clip looking for them.
 
+## Awareness labels: "the moment this person noticed the robot" (AW-16)
+
+Gaze labels say "looking right now"; awareness is a different question
+("knows the robot is there", `awareness.md`), so it is validated against a
+different label: per real person, the frame at which they noticed the
+robot, or that they never did.
+
+**Labeling** (in `label_review_tool.py`, alongside the existing keys):
+click the person, then `o` at the frame they noticed the robot (pressing it
+again elsewhere moves the moment), `O` if they never noticed it while in
+the clip, `U` if you can't tell (excluded from scoring), `C` to clear. `g`
+goes back to the labeled frame; the box shows `noticed@F` / `never
+noticed` / `notice unsure`, and a blue banner marks the noticed frame.
+`w`/`W` jump to where the selected track's awareness crosses the threshold
+- decide the moment from the video first, then use them to compare, so the
+prediction doesn't anchor the label. Which frame counts as "noticed" is the
+labeler's call: the first glance that plausibly registered the robot
+(often the first look at it), or the first visible frame for someone who
+enters already looking at it.
+
+Labels are keyed by **person_id**, not track_id, so fix identities first
+(`i`/`x`): one person split over two track_ids gets one label, and their
+awareness is read from both tracks; after a false-merge split, the second
+person's awareness inherited from the first shows up as a false aware,
+which is exactly what it is. Renaming a person_id moves its label (two
+labels combined: earliest "noticed" wins, then unsure, then never); a split
+moves a "noticed" moment that falls after the split to the new person.
+
+**On disk**: a new optional `notice_labels` key in the same
+`.labels.json` - `{person_id: {status, frame, timestamp_s, stamp_ns}}`,
+status `noticed` / `never` / `unsure`, frame set only for `noticed`
+(timestamps copied from the predictions for reference). Files without the
+key load as before, and older code ignores it.
+
+**Scoring** (`score_predictions.py`, printed after gaze and ReID when the
+predictions carry `awareness_value` - recorded runs and the full-chain
+video script's export; the head-pose-only export has none): a row is
+"aware" when `awareness_value >= --aware-threshold` (0.6) **and**
+`awareness_confidence >= --min-aware-confidence` (0.3, the design doc's
+`min_confidence`). Per person, the first aware row decides:
+
+| label | first aware | outcome |
+|---|---|---|
+| noticed @F | at/after F (or at most `--early-tolerance-s`, default 0, before) | **detected**, latency = its time − F's time |
+| noticed @F | earlier than that | **false aware (early)** |
+| noticed @F | never, but seen after F | **missed** |
+| never | any | **false aware (never)** |
+| never | none | correct |
+| noticed/never | no awareness rows (after F) | not observed, not scored |
+
+False aware is listed first and flagged `!!`, with the frame ranges spent
+"aware" so they can be found in the tool - the project prefers "unknown"
+over a false "aware". The summary gives false-aware count/rate, detection
+rate (detected / noticed), and latency mean/median/min/max over detected
+people (seconds from the predictions' `timestamp_s`, frames if absent).
+`--awareness-csv` writes one row per person; `--report-json` includes it.
+With the defaults, confidence is usually the slower gate: head-only
+confidence reaches 0.3 after ~1.4 s of watching (`confidence_time_s` 2 s
+at weight 0.5), so expect head-only latencies around that even when the
+value is already past 0.6.
+
+Tests: `scripts/tests/test_awareness_scoring.py` (synthetic predictions:
+every outcome, thresholds, tolerance, split/renamed identities, label file
+round trip and backward compatibility, the CLI, the tool's jump helpers) -
+`python3 -m pytest scripts/tests`.
+
 ## ReID: tried, dropped
 
 A dedicated `label_reid_tool.py` was built first (toggle the selected
@@ -81,8 +147,9 @@ acceptable for the short strings this tool ever asks for.
 per line, grouped by frame), labels are a single JSON file next to the
 predictions file (`<predictions>.labels.json` by default) holding
 `identity_segments` (per-track_id frame ranges tagged with a chosen
-`person_id`) and `gaze_labels` (per-track_id list of labeled frame
-intervals). `Labels.load_or_init` auto-seeds one identity segment per
+`person_id`), `gaze_labels` (per-track_id list of labeled frame
+intervals) and, optionally, `notice_labels` (per-person_id noticed moment,
+see "Awareness labels" above). `Labels.load_or_init` auto-seeds one identity segment per
 track_id spanning its whole observed lifetime the first time a video is
 opened (defaulting to trusting the tracker's own IDs), so there's nothing
 to set up before you can start correcting it.

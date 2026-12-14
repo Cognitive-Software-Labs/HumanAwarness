@@ -26,7 +26,7 @@ from ultralytics import YOLO
 
 from human_gaze.gaze_pipeline import GazePipeline
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.geometry import angle_to_camera_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -150,12 +150,11 @@ def main():
                 image_height = frame.shape[0]
                 result_gaze = gaze_pipeline.process_track(
                     track_id=i, frame=frame, keypoints=keypoints, head_yaw_deg=yaw,
-                    bbox_center_x=(x1 + x2) / 2.0, image_width=image_width,
+                    image_width=image_width,
                     camera_hfov_deg=args.camera_hfov_deg, timestamp_s=0.0, dt_seconds=1.0 / 30.0,
                     head_pitch_deg=pitch, bbox_xyxy=(x1, y1, x2, y2), image_height=image_height,
                 )
-                bearing = bearing_deg((x1 + x2) / 2.0, image_width, args.camera_hfov_deg)
-                head_only = gaze_robot_deg(yaw, bearing)
+                head_only = angle_to_camera_deg(yaw, pitch)
 
                 if result_gaze.face_bbox_xyxy is not None:
                     fx1, fy1, fx2, fy2 = (int(v) for v in result_gaze.face_bbox_xyxy)

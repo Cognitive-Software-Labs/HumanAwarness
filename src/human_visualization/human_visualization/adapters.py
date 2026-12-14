@@ -19,7 +19,9 @@ _NO_DECISION = ("", "none")
 def is_looking(det, aware_threshold_deg: float) -> bool:
     """The same label the full-chain video script draws: the phase-2
     `sees_robot` (iris veto already applied by gaze_node) when it ran, else
-    the flat phase-1 `|gaze_robot_deg| <= aware_threshold_deg` fallback."""
+    the flat phase-1 fallback on `gaze_robot_deg`, the 3D angle to the
+    camera. `abs` keeps recordings whose `gaze_robot_deg` is the older
+    signed yaw-minus-bearing angle readable."""
     if not det.head_pose_valid:
         return False
     if det.distance_method not in _NO_DECISION:

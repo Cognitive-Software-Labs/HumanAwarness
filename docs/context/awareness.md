@@ -9,10 +9,11 @@ confidence with decay), its "D · Aggregation" parameter table
 Part III's "All cues → fusion" adapter ("last value" cache; missing =
 unknown, not 0).
 
-Only the **awareness** dimension is built. Availability, willingness, the
-trajectory cues, the combined cooperation score and stage C (environment)
-are not: they need robot odometry or labeled environment data the project
-doesn't have yet.
+Only the **awareness** dimension is built (requirements AW-1..9 and, since
+2026-12-10, AW-12..15: see "Further evidence" below). Availability,
+willingness, the trajectory cues, the combined cooperation score and
+stage C (environment) are not: they need robot odometry or labeled
+environment data the project doesn't have yet.
 
 ## What it is
 
@@ -76,8 +77,9 @@ Not seen at all, the value settles back at 0.5 with confidence 0.
   confidence, that person would stay "don't know" forever, and the future
   combination step (which drops dimensions under `min_confidence` = 0.3)
   would ignore exactly the people who haven't noticed the robot.
-- **Iris counts double head pose** (`weight_iris` = 1.0, `weight_head` =
-  0.5), standing in for the design doc's `fusion_weights` file. The weight
+- **Iris counts double head pose** (`iris` = 1.0, `head` = 0.5 in
+  `config/fusion_weights.yaml`, the design doc's `fusion_weights` file;
+  node parameters `weight_iris`/`weight_head` until 2026-12-10). The weight
   scales the rise rate, the not-looking floor and the confidence build-up
   together. This is the design doc's premise (iris is the finer signal),
   not a measured ratio. The labeled clip can't measure it: see "Empirical
@@ -162,6 +164,165 @@ Not seen at all, the value settles back at 0.5 with confidence 0.
   streams at different rates. For one dimension fed by one ~10-30 Hz
   stream, publishing per message keeps it aligned with the frames.
 
+## Further evidence: gestures, reactions, proximity prior (AW-12..15, 2026-12-10)
+
+Sightings were the only evidence until now. Four requirements add more,
+all under the project rule **prefer "unknown" over a false "aware"**:
+missing evidence only loses information, a false one makes someone look
+aware. Every new input needs a fresh observation of the person (ACTIVE, a
+head pose, a phase-2 decision with `distance_m` > 0); anything missing (no
+odometry, no distance, a LOST track) gives no evidence, never a guess.
+
+### One weights file (AW-14)
+
+`config/fusion_weights.yaml` (`fusion_weights.py`; node parameter
+`fusion_weights_file`, "" = the installed one) holds every source's weight:
+`iris` 1.0, `head` 0.5, `gesture` 0.6, `reaction` 0.15,
+`proximity_prior` 0.1. Every key is required and an unknown key is an
+error, so a typo can't fall back to a default silently. Iris/head keep
+their exact old meaning and values (a test checks the file-built
+aggregator equals the old default one). The weights mean different things
+per kind of source, documented in the file:
+
+- gaze (iris, head): rate multiplier, as before; range (0, 1];
+- events (gesture, reaction): the fraction of the value's and the
+  confidence's gap to 1 one event closes; range [0, 1], 0 = off;
+- proximity prior: rate multiplier of its pull (`w / rise_time_s`); range
+  [0, 1], 0 = off.
+
+### Robot motion from odometry
+
+The prior and reactions need to know the robot is moving. `awareness_node`
+subscribes to any `nav_msgs/Odometry` topic (`odom_topic`, default `odom`;
+"" = off). Nothing robot-specific: it uses the standard contract (pose in
+the odometry frame, twist in the robot's own frame). `robot_motion.py`'s
+`OdometryBuffer` looks the robot up **by the frame's header stamp** (AW-8),
+interpolating between the two samples around it when both are within
+`odom_max_age_s` (0.2 s), else the nearest one within it, else `None`. No
+odometry received, odometry stopped, or a clock mismatch between the two
+streams all give `None`: prior and reactions are off for that frame.
+"Moving" is linear speed >= `robot_moving_speed_mps` (0.1); turning in
+place doesn't count. On a stamp restart the buffer is cleared with the
+rest.
+
+### Proximity prior (AW-13)
+
+While the robot is moving and the person is within `prior_max_distance_m`
+(1.5 m, by `distance_m`), `observe(..., prior=True)` adds a pull toward
+`prior_max_value` (0.55, below the 0.6 "aware" threshold so the prior alone
+never makes anyone aware) at rate `proximity_prior / rise_time_s` (0.2/s,
+time constant 5 s), summed exactly with whatever the gaze cue does. It is
+held like a cue for `cue_max_age_s`; a frame where the conditions fail
+ends it at once. Conservative choices:
+
+- **It never lowers the value** and acts only below its ceiling; the
+  crossing time when a fading value drops through the ceiling is solved
+  exactly, so frame-rate independence still holds (tested).
+- **It adds nothing while the person is seen looking** (a sighting says
+  more) and **never raises confidence** (it is not an observation of the
+  person).
+- **Not reported as evidence** (AW-15) and doesn't start the forgetting
+  hold.
+- In practice it always competes with a gaze cue (distance needs a head
+  pose). Watched long enough: head-only "not looking" settles at ~0.49
+  (instead of 0.25), iris "not looking" at ~0.44 (instead of 0),
+  no cue at all at ~0.54 - all short of "aware".
+
+### Gesture toward the robot (AW-12b)
+
+`gestures.py`: a raised hand (raised palm or wave) from COCO-17
+keypoints, confirmed over `gesture_min_frames` (3) consecutive frames, is
+strong evidence (`gesture` 0.6: from 0.5 one gesture gives 0.8). Rules,
+all conservative:
+
+- the person must face the robot on **every** frame of the run:
+  `theta_to_robot_deg` <= `gesture_max_theta_deg` (45°), so waving at
+  someone else doesn't count. No angle (no head pose / distance) = no
+  gesture;
+- nose, both shoulders and the arm's shoulder/elbow/wrist confident
+  (>= 0.5); sizes in shoulder widths (scale-free);
+- wrist above the shoulder by >= 0.3 shoulder widths and above the elbow
+  (forearm up), and >= 0.7 shoulder widths from the nose, so a phone at
+  the ear, a hand on the face or in the hair doesn't count;
+- a frame without the gesture or a gap > `gesture_max_gap_s` (0.5 s)
+  restarts the count; a run counts once however long the hand stays up.
+  The event is stamped with the run's first frame.
+
+A wave's sideways oscillation isn't tracked: the raised hand alone counts.
+
+### Movement reaction (AW-12a)
+
+`reaction.py`: each track keeps a short position history from
+`distance_m` + `bearing_deg` (robot frame: x forward, y left;
+`camera_yaw_deg` for a camera not facing forward), moved into the odometry
+frame with the robot's pose at the same stamp, so the robot's own motion
+doesn't look like the person moving. Over a `reaction_window_s` (2 s)
+window, least-squares velocities of the first and second halves are
+compared:
+
+- **slow-down**: >= `reaction_min_walk_speed_mps` (0.6) over the first
+  half *and* each of its quarters (a sustained walk, not one step), then
+  <= `reaction_slow_down_ratio` (0.3) of that;
+- **sidestep**: within `reaction_path_half_width_m` (0.6 m) of the robot's
+  line of travel, then moving away from it by >=
+  `reaction_deviation_min_m` (0.3 m, the design doc's `deviation_min_m`)
+  over the second half, not already doing so in the first (someone simply
+  crossing the robot's path moves out of it at a steady rate: no
+  reaction);
+- the robot moving during the whole second half, and at its start within
+  `reaction_max_distance_m` (3 m) of the person and heading toward them.
+
+It is weak evidence (`reaction` 0.15: 0.5 → 0.575) and **retroactive**:
+the event is stamped with the start of the window's second half, and
+`AwarenessAggregator.add_event` rewinds the track to that stamp and
+replays its observations since (the merge machinery), so the result
+equals applying it when it began (tested to float precision). That stamp
+is up to half a window before the real change, so the evidence looks
+older, not newer. More conservative choices:
+
+- any frame without a position or odometry, a gap > `reaction_max_gap_s`,
+  or a change of `distance_method` clears the track's history;
+- **only `ground_plane` distances by default**
+  (`reaction_distance_methods`): shoulder-width and height distances jump
+  when a person turns, which looks like walking. In simulation (a person
+  standing while the robot approaches, 15 fps), i.i.d. per-frame distance
+  noise of 5% gave 0 false reactions in 2400 s; 10% gave 51 (one per
+  ~47 s). Ground-plane distance at 2-3 m should be ~2% per pixel of ankle
+  jitter;
+- one reaction per episode (the history is cleared when it fires).
+
+### Events in the aggregator
+
+`AwarenessAggregator.add_event(track_id, AwarenessEvent(stamp, source))`:
+value and confidence each close `w` of their gap to 1, and the
+`forget_delay_s` hold restarts from the event's stamp (the person knew the
+robot was there then). An event older than the kept history
+(`merge_history_s`) is applied at the oldest kept observation. Events and
+the prior are recorded in the observation history, so **merges (AW-7)
+carry them**: a test merges a young track that had a prior, a late
+(retroactive) reaction and a gesture, and gets the continuous identity's
+result.
+
+### Last evidence report (AW-15)
+
+`PersonDetection.awareness_evidence_source` is the source of the last
+evidence the person knew the robot was there: `iris`/`head` (a
+`sees_robot` frame, by `gaze_source`), `gesture` or `reaction`; "" if
+none. `awareness_evidence_age_s` is the time from that evidence's stamp
+to the message's stamp (-1 if none). "Not looking" and the prior are not
+evidence of awareness and never appear. Both survive LOST and merges.
+
+### Checked over ROS
+
+The node, launched from the installed yaml (`ROS_DOMAIN_ID` isolated),
+was fed 8 s of synthetic frames at 15 fps plus odometry at 50 Hz (robot at
+0.3 m/s, odometry stopping at 6 s): all 121 messages answered; a close
+head-only "not looking" person read 0.544 at 4 s vs 0.455 for the same
+person at 2.5 m (prior), and began falling once odometry stopped; a raised
+hand facing the robot was logged once, evidence `gesture` with the right
+age; a ground-plane walker who stopped 2.4 m ahead of the robot was
+logged as a reaction, evidence `reaction`, age 1.0 s at detection.
+
 ## Forgetting timescale (2026-11-16)
 
 On the first live run on the Unitree R1, awareness dropped too fast after
@@ -209,6 +370,11 @@ validation" numbers below were measured with the old 8 s / no-delay values.
     value. A consumer should ignore the value below some confidence (the
     design doc's `min_confidence` = 0.3).
   - Untracked detections (`track_id = -1`) pass through at 0.5 / 0.
+  - `awareness_evidence_source` / `awareness_evidence_age_s`: the last
+    evidence of awareness and its age (AW-15, above).
+- subscribes `odom_topic` (default `odom`, `nav_msgs/Odometry`, optional:
+  "" = off) for the robot's motion; without it the prior and reactions
+  are off.
 - reads `merged_track_ids` from `human_tracking` (passed through unchanged
   by head pose and gaze) to move a merged-away ID's evidence onto its
   surviving identity, logging "Track N was merged into M" once per merge.
@@ -230,8 +396,28 @@ node does; `--no-awareness-merge` turns that off for comparison.
 | `init_value` | 0.5 | design doc: where a new `track_id` starts (confidence always starts at 0); also the "don't know" level unseen people relax to |
 | `rise_time_s` | 0.5 | new: time constant of the rise while seeing the robot, at weight 1 (head pose: 1 s) |
 | `confidence_time_s` | 2.0 | new: time constant of the confidence build-up while a cue holds, at weight 1 (head pose: 4 s) |
-| `weight_iris` | 1.0 | design doc's `fusion_weights`, iris source |
-| `weight_head` | 0.5 | design doc's `fusion_weights`, head-pose source |
+| `fusion_weights_file` | "" | the design doc's `fusion_weights`: YAML with every source's weight (`iris` 1.0, `head` 0.5, `gesture` 0.6, `reaction` 0.15, `proximity_prior` 0.1); "" = installed `config/fusion_weights.yaml`. Replaces the `weight_iris`/`weight_head` parameters |
+| `odom_topic` | `odom` | new: `nav_msgs/Odometry` for robot motion; "" = off |
+| `odom_max_age_s` | 0.2 | new: odometry must be this close to a frame's stamp |
+| `robot_moving_speed_mps` | 0.1 | new: "robot moving" threshold (linear speed) |
+| `camera_yaw_deg` | 0.0 | new: camera heading in the robot's frame (+ = left), for reaction positions |
+| `prior_max_distance_m` | 1.5 | new (AW-13): prior only within this `distance_m` |
+| `prior_max_value` | 0.55 | new: the prior's ceiling, below the 0.6 "aware" threshold |
+| `gesture_min_frames` | 3 | new (AW-12b): consecutive frames to confirm |
+| `gesture_max_gap_s` | 0.5 | new: longer gap restarts the count |
+| `gesture_max_theta_deg` | 45.0 | new: must face the robot (`theta_to_robot_deg`) on every frame |
+| `gesture_min_keypoint_conf` | 0.5 | new |
+| `gesture_min_raise_sw` | 0.3 | new: wrist above shoulder, in shoulder widths |
+| `gesture_head_clearance_sw` | 0.7 | new: wrist away from the nose, in shoulder widths |
+| `reaction_window_s` | 2.0 | new (AW-12a): halves compared |
+| `reaction_min_samples_per_half` | 4 | new |
+| `reaction_max_gap_s` | 0.5 | new |
+| `reaction_max_distance_m` | 3.0 | new |
+| `reaction_min_walk_speed_mps` | 0.6 | new |
+| `reaction_slow_down_ratio` | 0.3 | new |
+| `reaction_deviation_min_m` | 0.3 | design doc's `deviation_min_m` |
+| `reaction_path_half_width_m` | 0.6 | new |
+| `reaction_distance_methods` | `[ground_plane]` | new: distance methods trusted for positions |
 | `merge_history_s` | 5.0 | new: how far back observations are kept so a merge can replay them; must cover `reconcile_window_s` plus confirmation |
 
 The two new time constants are picked, not fitted. `rise_time_s` caps
@@ -243,7 +429,10 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
 
 ## Empirical validation
 
-- **Unit tests** (`src/human_awareness/test/test_awareness.py`, 33 cases):
+- **Unit tests**: 116 cases in `src/human_awareness/test/` since
+  2026-12-10 (`test_evidence.py` for AW-12..15 in the aggregator and the
+  adapters, `test_gestures.py`, `test_reaction.py`, `test_robot_motion.py`).
+  `test_awareness.py` (the original cases):
   start at 0.5/0; missing cues never move it off 0.5; rise and fade match
   their time constants; iris counts more than head; a one-frame flicker
   moves it < 0.03; a cue counts for at most `cue_max_age_s`; identical
@@ -312,7 +501,12 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
   pull awareness toward 0 instead of 0.25, but the largest effect anywhere
   is -0.004 against treating them as head-only frames. Too few frames to
   tune on, but iris `sees_robot` looks strict on this footage, which
-  matters to the gaze stage more than to this one.
+  matters to the gaze stage more than to this one. Update 2026-11-30: that
+  strictness was the gaze stage reading MobileGaze's ray-relative angles
+  as optical-frame ones. With the 3D angle fixed (`gaze.md`, "Empirical
+  validation: 3D angle to the robot") all 11 read 3-7° from the robot and
+  pass `sees_robot`; the clip now scores precision 0.855 / recall 0.905 /
+  91 false positives.
 - **Under ROS**: the node, started with
   `ros2 launch human_awareness human_awareness.launch.py` (yaml loaded,
   checked with `ros2 param get`), was fed the clip's export as
@@ -331,7 +525,8 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
 
 ## Not done yet
 
-- **Availability, willingness, the trajectory/torso/gesture cues, the
+- **Availability, willingness, the trajectory/torso cues (gestures and
+  reactions exist only as awareness evidence), the
   combined cooperation score (geometric mean, `min_confidence`,
   `score_on`/`score_off` hysteresis, `output_rate_hz`) and stage C's
   context modulation**: they need robot odometry or labeled environment
@@ -343,6 +538,12 @@ head-only observation clear the design doc's `min_confidence` = 0.3.
   moment per person) would allow an actual score.
 - **Iris vs head weight** has no real-footage support either way (see
   "Empirical validation").
+- **Gestures, reactions and the prior are checked only on synthetic
+  input** (unit tests, one ROS smoke run). Their weights and thresholds
+  are reasoned, not fitted; the reaction detector in particular needs
+  real ground-plane distance noise and real odometry before its
+  false-reaction rate is known. The camera's position offset from the
+  robot's centre is ignored for reaction positions (`camera_yaw_deg` only).
 - **Not run against a live camera or the full ROS chain** (perception →
   tracking → head pose → gaze → awareness), the same gap every other
   package notes. The node is verified on replayed real-clip cues; the
