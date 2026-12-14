@@ -9,9 +9,10 @@ detection before gaze is attempted at all, and like head_pose_node it only
 looks at ACTIVE tracks and untracked detections: a LOST_KALMAN/LOST_GALLERY
 track passes through with head_pose_valid=False and its head-pose fields
 zeroed, whatever head pose arrived with it). Republishes the same message
-type again: `gaze_robot_deg` is overwritten with the fused angle whenever
-an iris reading is trusted this frame, and the new iris_* fields record
-which source actually won - see human_awareness_msgs/PersonDetection.msg.
+type again: `gaze_robot_deg` is recomputed from the fused direction (the
+iris one whenever an iris reading is trusted this frame, else the same
+head-only value head_pose_node set), and the iris_* fields record which
+source actually won - see human_awareness_msgs/PersonDetection.msg.
 
 Per-track fixation/smoothing state lives inside `GazePipeline`, keyed by
 `track_id` - `dt_seconds` comes from consecutive image header stamps (not
@@ -29,6 +30,7 @@ from sensor_msgs.msg import Image
 from human_awareness_msgs.msg import PersonDetectionArray
 from human_gaze.gaze_pipeline import GazePipeline
 from human_head_pose.adapters import has_fresh_keypoints, person_detection_to_bbox_keypoints
+from human_head_pose.camera_info_source import CameraModelSource
 
 
 def _stamp_to_seconds(stamp) -> float:
@@ -118,6 +120,10 @@ class GazeNode(Node):
             iris_shift_per_yaw_deg=self.get_parameter("iris_shift_per_yaw_deg").value,
         )
 
+        # Pixel -> ray model: camera_info if available, else camera_hfov_deg
+        # as a pinhole (see human_head_pose.camera_info_source).
+        self.camera_model_source = CameraModelSource(self, image_topic, self.camera_hfov_deg)
+
         self.bridge = CvBridge()
         self._last_stamp_s: float | None = None
         self.gaze_pub = self.create_publisher(PersonDetectionArray, gaze_topic, 10)
@@ -136,6 +142,7 @@ class GazeNode(Node):
     def _on_synced_pair(self, image_msg: Image, detections_msg: PersonDetectionArray) -> None:
         frame = self.bridge.imgmsg_to_cv2(image_msg, desired_encoding="bgr8")
         image_height, image_width = frame.shape[:2]
+        camera_model = self.camera_model_source.model_for(image_width, image_height)
 
         stamp_s = _stamp_to_seconds(image_msg.header.stamp)
         dt_seconds = (stamp_s - self._last_stamp_s) if self._last_stamp_s is not None else (1.0 / 30.0)
@@ -167,13 +174,11 @@ class GazeNode(Node):
                 continue
 
             bbox_xyxy, keypoints = person_detection_to_bbox_keypoints(det)
-            x1, _y1, x2, _y2 = bbox_xyxy
             result = self.pipeline.process_track(
                 track_id=det.track_id,
                 frame=frame,
                 keypoints=keypoints,
                 head_yaw_deg=det.head_yaw_deg,
-                bbox_center_x=(x1 + x2) / 2.0,
                 image_width=image_width,
                 camera_hfov_deg=self.camera_hfov_deg,
                 timestamp_s=stamp_s,
@@ -185,6 +190,7 @@ class GazeNode(Node):
                 head_pitch_deg=det.head_pitch_deg,
                 bbox_xyxy=bbox_xyxy,
                 image_height=image_height,
+                camera_model=camera_model,
             )
             det.gaze_robot_deg = result.gaze_robot_deg
             det.gaze_source = result.source

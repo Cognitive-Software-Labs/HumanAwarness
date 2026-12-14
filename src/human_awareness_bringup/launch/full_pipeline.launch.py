@@ -4,12 +4,18 @@
     ros2 launch human_awareness_bringup full_pipeline.launch.py viewer:=true
     ros2 launch human_awareness_bringup full_pipeline.launch.py webcam:=true viewer:=true
     ros2 launch human_awareness_bringup full_pipeline.launch.py image_topic:=/my_robot/camera/color/image_raw
+    ros2 launch human_awareness_bringup full_pipeline.launch.py camera_info_topic:=/my_robot/camera/color/camera_info
     ros2 launch human_awareness_bringup full_pipeline.launch.py record:=true   # save the run for debugging
 
 Each stage is started through its own package's launch file, so it keeps its
 own default config (override a stage's yaml with that stage's launch file
 directly if you need to). The camera itself is not started unless
 webcam:=true - on a robot, its camera driver is normally already running.
+
+Head pose and gaze read the lens calibration from the camera_info next to
+image_topic (e.g. /my_robot/camera/color/camera_info) unless
+camera_info_topic is given; with none they fall back to camera_hfov_deg as
+an undistorted pinhole (see docs/context/gaze.md).
 """
 
 import os
@@ -19,8 +25,8 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, SetRemap
+from launch.substitutions import LaunchConfiguration, NotEqualsSubstitution
+from launch_ros.actions import Node, SetParameter, SetRemap
 
 # The camera topic every stage's config subscribes to.
 _DEFAULT_IMAGE_TOPIC = "/camera/image_raw"
@@ -74,6 +80,12 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument("webcam_device", default_value="0", description="Webcam device index."),
         DeclareLaunchArgument(
+            "camera_info_topic",
+            default_value="",
+            description="sensor_msgs/CameraInfo for image_topic's lens (K, distortion), read by head pose and "
+            "gaze. Empty: the camera_info next to image_topic.",
+        ),
+        DeclareLaunchArgument(
             "robot_rig_file",
             default_value=os.path.join(get_package_share_directory("human_gaze"), "config", "robot_rig.yaml"),
             description="Your robot's camera height/tilt/offset calibration, passed to the gaze stage.",
@@ -91,6 +103,15 @@ def generate_launch_description():
 
     pipeline = GroupAction(
         [SetRemap(src=_DEFAULT_IMAGE_TOPIC, dst=image_topic)]
+        # A global parameter: only head_pose_node and gaze_node declare it,
+        # and a value in their own yaml would still win.
+        + [
+            SetParameter(
+                "camera_info_topic",
+                LaunchConfiguration("camera_info_topic"),
+                condition=IfCondition(NotEqualsSubstitution(LaunchConfiguration("camera_info_topic"), "")),
+            )
+        ]
         + [
             _include(
                 package,

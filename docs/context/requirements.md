@@ -20,7 +20,7 @@ Four per-person dimensions feed one final score:
 | A · Tracking + ReID | `human_tracking` | Kalman + OSNet, body-orientation fusion, reconciliation, co-occurrence veto | built |
 | B1 · Head pose | `human_head_pose` | 6DRepNet360 on neck-up crop | built |
 | B2 · Gaze | `human_gaze` | MediaPipe gating + MobileGaze, fixation filter, iris-position veto, cone + peripheral buffer | built |
-| D · Awareness | `human_awareness` | value + confidence per ID, 4 s hold, τ = 20 s fade | built (see AW list for gaps) |
+| D · Awareness | `human_awareness` | value + confidence per ID, 4 s hold, τ = 20 s fade, gesture/reaction/proximity evidence, fusion weights file | built (AW-16 validation pending labels) |
 | C · Environment | ? (not created) | SigLIP 2 + label-free CBM, density, groups, free space | not started |
 | D · Availability, willingness, score | ? (not created) | trajectory, torso, hands, gestures, fusion, groups, talking on the phone, etc. | not started |
 
@@ -64,31 +64,53 @@ geometry in `human_gaze` (`docs/context/gaze.md`).
    `peripheral_buffer_deg`; direct contact (`theta_contact_deg`) is
    reported separately. — **done** *(code)*
 10. Head-to-robot angle is a true 3D angle, not just 2D yaw − bearing. —
-    *(doc: not yet impl)*. **Mostly done** *(code)*: the decision
-    (`sees_robot` / `direct_contact`) already uses `theta_to_robot_deg`, a
-    3D angle from the gaze/head vector to the robot's 3D position. Only
-    the older `gaze_robot_deg` field is still 2D yaw − bearing.
+    *(doc: not yet impl)*. **Done** *(code, 2026-11-30)*: head pose and
+    MobileGaze yaw/pitch are read as relative to the camera-to-head ray
+    (evidence in `head_pose.md`). `gaze_robot_deg` is now the unsigned 3D
+    angle (yaw + pitch) to the camera, used by the flat fallback when there
+    is no distance; `theta_to_robot_deg` rotates the same direction into
+    the optical frame and measures it against the robot's centre from
+    `robot_rig.yaml`'s offsets. Labeled clip: precision 0.829 → 0.855,
+    recall 0.861 → 0.905 (`gaze.md`, "Empirical validation: 3D angle to
+    the robot").
 11. The angle is correct across the robot's field of view: rectified image
-    or fisheye model. — **not done** *(doc + code)*: intrinsics come from
-    `camera_hfov_deg` (pinhole, left at 70°) with no `camera_info` / K / D.
-    The R1's 146° lens is fisheye-like; without rectification a person
-    halfway to the image edge is off by ~20°, more than
-    `theta_contact_deg`.
+    or fisheye model. — **done** *(code, 2026-12-10)*: `head_pose_node` and
+    `gaze_node` build the lens model from `sensor_msgs/CameraInfo`
+    (`plumb_bob`, `rational_polynomial`, `equidistant`/fisheye), a
+    calibration YAML (`camera_info_file`) or, as fallback, the old
+    `camera_hfov_deg` pinhole; every pixel-to-ray step (bearing, gaze ray,
+    all three distance tiers) goes through it. The ground-plane tier now
+    also uses the ankle ray's sideways component. Needs a calibrated
+    CameraInfo for the real camera; until then the 70° pinhole is used.
+    See `head_pose.md` / `gaze.md` ("Camera model").
 12. A movement reaction correlated with the robot (slow down, sidestep) is
     accepted as retroactive awareness evidence. An explicit gesture toward
     the robot (raised palm, wave) confirmed over ≥ 3 frames counts as
-    strong awareness evidence. — **not done** *(doc)*
+    strong awareness evidence. — **done** *(code, 2026-12-10, not yet
+    tested on real footage)*: `reaction.py` (weak, backdated, only while
+    the robot moves toward the person, ankle-based distances only) and
+    `gestures.py` (raised hand, 3 consecutive frames, facing the robot
+    within 45°). See `awareness.md`.
 13. A weak prior raises awareness slowly when the robot is close (< 1.5 m)
-    and moving, even without a sighting. — **not done** *(doc)*
+    and moving, even without a sighting. — **done** *(code, 2026-12-10)*:
+    robot motion from an optional `nav_msgs/Odometry` topic; slow pull
+    toward `prior_max_value`, never raises confidence; off without fresh
+    odometry or distance.
 14. Each evidence source has its own weight in one configurable file
-    (`fusion_weights`), including the prior from 13. — **not done**
-    *(doc)*; today `weight_head` / `weight_iris` are node parameters.
+    (`fusion_weights`), including the prior from 13. — **done** *(code,
+    2026-12-10)*: `human_awareness/config/fusion_weights.yaml`
+    (`fusion_weights_file` parameter); replaces `weight_head` /
+    `weight_iris` node parameters.
 15. The awareness message also reports the source of the last strong
     evidence (iris, head, reaction, gesture) and the time since it. —
-    **not done** *(doc)*
+    **done** *(code, 2026-12-10)*: `PersonDetection.awareness_evidence_source`
+    and `awareness_evidence_age_s` (-1 if none).
 16. Awareness is validated against labels of "the moment this person
-    noticed the robot", not "looking right now". — **not done** *(code)*:
-    only "looking right now" labels exist.
+    noticed the robot", not "looking right now". — **tooling done**
+    *(code, 2026-12-10)*: notice-moment labels in `label_review_tool.py`
+    (`o` / `O` / `U`) and awareness scoring (latency, missed, false-aware)
+    in `score_predictions.py` (see `labeling_tool.md`). No clips labeled
+    yet, so not validated.
 
 ## Cooperation requirements — nothing implemented yet
 

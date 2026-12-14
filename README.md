@@ -16,10 +16,10 @@ See `CLAUDE.md` for a running index of what's been built, and
   at a different facing direction isn't missed), wired into a ROS2 node
   (`human_tracking_node`). See `docs/context/human_tracking.md`.
 - **head pose relative to the robot** — per-tracked-person head
-  orientation (6DRepNet360) combined with that person's bearing from the
-  camera into a single "facing the robot or not" angle, wired into a ROS2
-  node (`human_head_pose` package, `head_pose_node`). See
-  `docs/context/head_pose.md`.
+  orientation (6DRepNet360), turned into a single "facing the camera"
+  angle: the true 3D angle (yaw and pitch) between the head and the
+  direction to the camera, wired into a ROS2 node (`human_head_pose`
+  package, `head_pose_node`). See `docs/context/head_pose.md`.
 - **iris / gaze relative to the robot** — MediaPipe Face Landmarker gates
   (eye size, blink, blur, head-turn range), MobileGaze estimates eye
   direction, fused with head pose into the final "facing the robot" angle
@@ -204,7 +204,11 @@ three nodes together. Publishes `human_head_pose/head_poses`
 (`human_awareness_msgs/PersonDetectionArray` again, with
 `head_yaw_deg`/`head_pitch_deg`/`head_roll_deg`/`bearing_deg`/
 `gaze_robot_deg` populated per detection — see `docs/context/head_pose.md`
-for what each means and how `gaze_robot_deg` is derived). Only ACTIVE
+for what each means). `gaze_robot_deg` is the unsigned 3D angle, 0..180,
+between where the head points (yaw and pitch) and the direction from the
+head to the camera: 0 = facing the camera, wherever the person is in the
+frame. (Until 2026-11-30 it was the signed 2D `head_yaw_deg -
+bearing_deg`.) Only ACTIVE
 tracks (and untracked detections) get a head pose: `LOST_KALMAN`/
 `LOST_GALLERY` tracks carry their last match's keypoints, so they pass
 through with `head_pose_valid` false.
@@ -219,11 +223,17 @@ ros2 run human_head_pose head_pose_node --ros-args \
   -p device:=cuda:0 -p camera_hfov_deg:=78.0
 ```
 
-`camera_hfov_deg` (default 70°) is an assumed horizontal field of view used
-to compute each person's bearing from the camera — set it to your actual
-camera's real FOV, it isn't read from `CameraInfo` yet (see
-`docs/context/head_pose.md`'s "Not done yet"). (Default params live in
-`src/human_head_pose/config/human_head_pose.yaml`.)
+The lens model comes from the camera's `CameraInfo` (by default the
+`camera_info` topic next to the image topic; `plumb_bob`,
+`rational_polynomial` and `equidistant`/fisheye are supported), or from a
+calibration YAML via `-p camera_info_file:=...`. Until one of those is
+available, `camera_hfov_deg` (default 70°) is used as a plain pinhole, which
+is wrong for wide or fisheye lenses; the node logs which model is in use.
+Set `image_is_rectified:=true` if the image topic is already rectified. The
+same parameters exist on `gaze_node`, and `full_pipeline.launch.py
+camera_info_topic:=...` sets the topic for both. (Default params live in
+`src/human_head_pose/config/human_head_pose.yaml`; see the "Camera model"
+section of `docs/context/gaze.md`.)
 
 ### iris / gaze relative to the robot
 
@@ -244,8 +254,13 @@ partially blends with it).
 Also publishes the phase-2 geometric decision (`distance_m`,
 `distance_method`, `theta_to_robot_deg`, `sees_robot`, `direct_contact`) —
 a real robot-sized cone test at the person's estimated distance, replacing
-`gaze_robot_deg`'s flat angle threshold, and accounting for the camera not
+a flat threshold on `gaze_robot_deg`, and accounting for the camera not
 necessarily being mounted exactly at the robot's own center.
+`theta_to_robot_deg` is the 3D angle (yaw and pitch) between the fused
+head/iris direction and the direction from the person to the robot's
+centre; `gaze_robot_deg` is the same kind of angle to the camera, which is
+what the flat `aware_threshold_deg` fallback uses when no distance can be
+estimated.
 
 An iris-position check can veto that decision (head-only or iris-sourced): if the iris sits clearly off to one side of the eye (for the
 person's head turn), `sees_robot`/`direct_contact` are set to false. This
@@ -326,6 +341,15 @@ looping bag) resets the state. See `docs/context/awareness.md` for the
 model, its parameters (`src/human_awareness/config/human_awareness.yaml`)
 and how it behaves on the labeled clip.
 
+Besides sightings, awareness also takes a raised-hand gesture toward the
+robot (3 frames), a weak movement reaction (slowing down or stepping aside
+while the robot approaches) and a weak "robot is close and moving" prior.
+The last two need the robot's odometry (`odom_topic`, default `odom`; ""
+turns them off). Each source's weight is in
+`src/human_awareness/config/fusion_weights.yaml` (`fusion_weights_file`
+to use another file). The output also carries
+`awareness_evidence_source` and `awareness_evidence_age_s`.
+
 ```bash
 ros2 run human_awareness awareness_node --ros-args -p tau_awareness_s:=30.0 -p forget_delay_s:=6.0
 ```
@@ -394,7 +418,8 @@ Then start the five pipeline nodes above and the visualization. Notes:
   `ros2 topic info -v /camera/image_raw`.
 - At 30 fps, about 11% of frames are dropped along the chain (see
   `docs/context/visualization.md`). The design doc targets ~10-15 fps.
-- Set `camera_hfov_deg` and `robot_rig.yaml` to your real camera and robot.
+- Publish a calibrated `CameraInfo` for your camera (or set
+  `camera_info_file`), and set `robot_rig.yaml` to your robot.
 - Packages are installed as copies, not symlinks, even with
   `--symlink-install` here: rebuild after editing a node.
 
@@ -434,6 +459,11 @@ python3 scripts/label_review_tool.py ~/human_awareness_runs/<run>/camera.mkv \
     --predictions ~/human_awareness_runs/<run>/predictions.jsonl
 python3 scripts/score_predictions.py ~/human_awareness_runs/<run>/predictions.jsonl
 ```
+
+To validate awareness itself, mark in the tool the moment each person
+noticed the robot (select them, `o` at that frame, `O` never, `U` unsure);
+the scorer then reports per-person latency, misses and false "aware"
+(`--aware-threshold`, `--awareness-csv`). See `docs/context/labeling_tool.md`.
 
 To re-run a recording with different parameters, give `camera.mkv` to
 `scripts/test_tracking_head_pose_and_gaze_on_video.py`. That script doesn't
@@ -558,14 +588,15 @@ python3 scripts/test_head_pose_on_image.py path/to/photo.jpg
 
 Saves an annotated copy to `test_output/<name>_head_pose.jpg` (person bbox
 in green, the extracted head crop in orange) and prints the per-person
-yaw/pitch/roll, bearing, and combined gaze angle. Downloads 6DRepNet360's
+yaw/pitch/roll, bearing, and 3D angle to the camera. Downloads 6DRepNet360's
 weights to `~/.cache/human_head_pose/` on first use. Useful for checking
 6DRepNet360's output against a known head-turn direction before trusting it
 in the live node — see `docs/context/head_pose.md`'s "Empirical validation"
 section for what's been checked so far and what hasn't.
 
 Same idea, but for a video file, with an on-screen "LOOKING AT ROBOT" /
-"NOT LOOKING" label per person (green/red) based on `gaze_robot_deg`:
+"NOT LOOKING" label per person (green/red) based on `gaze_robot_deg` (the
+3D angle to the camera):
 
 ```bash
 python3 scripts/test_head_pose_on_video.py path/to/video.mp4 \

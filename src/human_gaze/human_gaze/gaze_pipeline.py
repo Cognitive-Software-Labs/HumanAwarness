@@ -17,12 +17,13 @@ consumer. The only difference from B1's own crop is the minimum-size floor
 (`mp_min_head_px`, see docs/context/gaze.md): MediaPipe needs a
 meaningfully larger crop than 6DRepNet360 does to resolve eye/iris detail.
 
-The phase-2 geometric decision (distance -> robot cone -> real 3D angle,
-replacing the flat `gaze_robot_deg` threshold used by phase-1 demos) is
-computed independently of iris gating, straight off keypoints + whichever
-of (iris yaw/pitch, head yaw/pitch) the fusion above already selected - so
-it still produces a `sees_robot`/`direct_contact` call even on frames where
-iris gating failed outright, same as the flat angle already does.
+The phase-2 geometric decision (distance -> robot cone -> real 3D angle to
+the robot's centre, replacing the flat threshold on `gaze_robot_deg`, the 3D
+angle to the camera, that phase-1 demos used) is computed independently of
+iris gating, straight off keypoints + whichever of (iris yaw/pitch, head
+yaw/pitch) the fusion above already selected - so it still produces a
+`sees_robot`/`direct_contact` call even on frames where iris gating failed
+outright, same as `gaze_robot_deg` does.
 """
 
 from dataclasses import dataclass, replace
@@ -31,20 +32,23 @@ import numpy as np
 
 from human_gaze.adapters import crop_relative_to_frame_xyxy, extract_face_crop
 from human_gaze.camera_model import (
+    CameraIntrinsics,
     CameraRobotOffset,
     intrinsics_from_hfov,
     person_position_camera_frame,
+    pixel_ray_camera_frame,
+    ray_frame_to_camera_frame,
     robot_center_camera_frame,
 )
 from human_gaze.distance_estimator import estimate_distance_m
 from human_gaze.fixation import FixationTracker
-from human_gaze.fusion import SOURCE_HEAD, fuse
-from human_gaze.gaze_estimator import GazeEstimator, gaze_yaw_pitch_to_vector
+from human_gaze.fusion import SOURCE_HEAD, FusedGaze, fuse
+from human_gaze.gaze_estimator import GazeEstimator
 from human_gaze.geometric_decision import GeometricGazeResult, evaluate as evaluate_geometric
 from human_gaze.mediapipe_gate import MediaPipeGate
 from human_gaze.one_euro_filter import OneEuroFilter
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.geometry import bearing_deg
+from human_head_pose.geometry import yaw_pitch_to_vector
 
 _NOSE = 0
 _LEFT_EYE, _RIGHT_EYE = 1, 2
@@ -52,12 +56,12 @@ _LEFT_EYE, _RIGHT_EYE = 1, 2
 
 @dataclass
 class GazeTrackResult:
-    gaze_robot_deg: float  # final, fused angle - always populated once head pose is valid
+    gaze_robot_deg: float  # fused direction's unsigned 3D angle to the camera; always set once head pose is valid
     source: str  # "iris" or "head" - which signal actually produced gaze_robot_deg
     iris_valid: bool  # whether an iris reading was available at all this frame (gated+estimated, pre-fixation)
     iris_fixating: bool
     gate_reason: str  # diagnostic: why iris gating passed/failed this frame
-    iris_yaw_deg: float = 0.0  # fixation-confirmed, filtered iris yaw - raw, NOT bearing-corrected; 0 if not fixating
+    iris_yaw_deg: float = 0.0  # fixation-confirmed, filtered iris yaw, ray-relative like head yaw; 0 if not fixating
     face_bbox_xyxy: tuple[float, float, float, float] | None = None  # frame-absolute, for display
     geometric: GeometricGazeResult | None = None  # phase-2 decision; None if no reference pixel was available at all
     iris_offset: float | None = None  # eye widths between the iris and where it'd sit looking at the camera; None without face landmarks
@@ -176,15 +180,21 @@ class GazePipeline:
         pitch_deg: float,
         source: str,
         min_keypoint_conf: float,
+        camera_model: CameraIntrinsics | None = None,
     ) -> GeometricGazeResult | None:
         """`None` only when there isn't even enough to build a reference
-        pixel/intrinsics (no `image_height`, or neither the nose nor both
-        eyes are confident) - every other failure (no distance estimate)
-        still returns a real `GeometricGazeResult` with `distance_m=None`,
-        so callers can tell "couldn't try" apart from "tried, no distance"."""
-        if image_height is None:
+        pixel/intrinsics (no `camera_model` and no `image_height`, or neither
+        the nose nor both eyes are confident) - every other failure (no
+        distance estimate) still returns a real `GeometricGazeResult` with
+        `distance_m=None`, so callers can tell "couldn't try" apart from
+        "tried, no distance". Without `camera_model`, a pinhole from
+        `camera_hfov_deg` (no distortion) is used."""
+        if camera_model is not None:
+            intrinsics = camera_model
+        elif image_height is not None:
+            intrinsics = intrinsics_from_hfov(image_width, image_height, camera_hfov_deg)
+        else:
             return None
-        intrinsics = intrinsics_from_hfov(image_width, image_height, camera_hfov_deg)
 
         ref_point = None
         if len(keypoints) > _NOSE and keypoints[_NOSE][2] >= min_keypoint_conf:
@@ -211,13 +221,22 @@ class GazePipeline:
             shoulder_width_prior_m=self.shoulder_width_prior_m,
             person_height_prior_m=self.person_height_prior_m,
             min_keypoint_conf=min_keypoint_conf,
+            bbox_xyxy=bbox_xyxy,
         )
         person_position = (
             person_position_camera_frame(ref_point[0], ref_point[1], distance_m, distance_method, intrinsics)
             if distance_m is not None
             else None
         )
-        gaze_vector = gaze_yaw_pitch_to_vector(yaw_deg, pitch_deg)
+        if person_position is not None and not np.all(np.isfinite(person_position)):
+            person_position = None  # reference pixel 90+ deg off-axis on a fisheye: no z = 1 point
+
+        # yaw/pitch are relative to this person's viewing ray; the robot's
+        # centre is in camera coordinates.
+        gaze_vector = ray_frame_to_camera_frame(
+            yaw_pitch_to_vector(yaw_deg, pitch_deg),
+            pixel_ray_camera_frame(ref_point[0], ref_point[1], intrinsics),
+        )
 
         return evaluate_geometric(
             gaze_vector,
@@ -254,7 +273,6 @@ class GazePipeline:
         frame: np.ndarray,
         keypoints: list[tuple[float, float, float]],
         head_yaw_deg: float,
-        bbox_center_x: float,
         image_width: float,
         camera_hfov_deg: float,
         timestamp_s: float,
@@ -266,6 +284,7 @@ class GazePipeline:
         head_pitch_deg: float = 0.0,
         bbox_xyxy: tuple[float, float, float, float] | None = None,
         image_height: float | None = None,
+        camera_model: CameraIntrinsics | None = None,
     ) -> GazeTrackResult:
         """`head_yaw_deg` must already be a valid B1 reading - callers
         should only invoke this when `head_pose_valid` is true (see
@@ -273,22 +292,27 @@ class GazePipeline:
         compute here otherwise. `head_pitch_deg`, `bbox_xyxy`, and
         `image_height` are only needed for the phase-2 geometric decision
         (`GazeTrackResult.geometric`) - omitting them still produces a
-        valid flat `gaze_robot_deg`, just no geometric result."""
-        bearing = bearing_deg(bbox_center_x, image_width, camera_hfov_deg)
+        valid `gaze_robot_deg`, just no geometric result. `camera_model`
+        (e.g. from camera_info, `human_head_pose.camera_info_source`) turns
+        pixels into rays; without it, `camera_hfov_deg` as an undistorted
+        pinhole."""
         fixation_tracker = self._tracker_for(track_id)
 
-        def geometric(yaw_deg: float, pitch_deg: float, source: str) -> GeometricGazeResult | None:
+        def geometric(fused: FusedGaze) -> GeometricGazeResult | None:
             return self._evaluate_geometric(
                 keypoints, bbox_xyxy, image_width, image_height, camera_hfov_deg,
-                yaw_deg, pitch_deg, source, min_keypoint_conf,
+                fused.yaw_deg, fused.pitch_deg, fused.source, min_keypoint_conf, camera_model,
             )
+
+        def head_only() -> FusedGaze:
+            return fuse(head_yaw_deg, head_pitch_deg, None, 0.0, False, self.max_eye_head_deg)
 
         if abs(head_yaw_deg) >= self.max_yaw_gaze_deg:
             fixation_tracker.update(None, timestamp_s)
-            fused = fuse(head_yaw_deg, bearing, None, False, self.max_eye_head_deg)
+            fused = head_only()
             return GazeTrackResult(
                 fused.gaze_robot_deg, fused.source, False, False, "head turned away from gaze range",
-                geometric=geometric(head_yaw_deg, head_pitch_deg, fused.source),
+                geometric=geometric(fused),
             )
 
         head_crop, head_crop_bbox = extract_head_crop(
@@ -296,20 +320,20 @@ class GazePipeline:
         )
         if head_crop is None:
             fixation_tracker.update(None, timestamp_s)
-            fused = fuse(head_yaw_deg, bearing, None, False, self.max_eye_head_deg)
+            fused = head_only()
             return GazeTrackResult(
                 fused.gaze_robot_deg, fused.source, False, False, "head crop too small for MediaPipe",
-                geometric=geometric(head_yaw_deg, head_pitch_deg, fused.source),
+                geometric=geometric(fused),
             )
 
         gate_result = self.gate.process(head_crop)
         if not gate_result.passed:
             fixation_tracker.update(None, timestamp_s)
-            fused = fuse(head_yaw_deg, bearing, None, False, self.max_eye_head_deg)
+            fused = head_only()
             return self._apply_iris_veto(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, gate_result.reason,
-                    geometric=geometric(head_yaw_deg, head_pitch_deg, fused.source),
+                    geometric=geometric(fused),
                 ),
                 gate_result.iris_horiz_pos, head_yaw_deg,
             )
@@ -319,11 +343,11 @@ class GazePipeline:
         gaze_result = self.estimator.estimate([face_crop])[0]
         if gaze_result is None:
             fixation_tracker.update(None, timestamp_s)
-            fused = fuse(head_yaw_deg, bearing, None, False, self.max_eye_head_deg)
+            fused = head_only()
             return self._apply_iris_veto(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, "empty face crop",
-                    geometric=geometric(head_yaw_deg, head_pitch_deg, fused.source),
+                    geometric=geometric(fused),
                 ),
                 gate_result.iris_horiz_pos, head_yaw_deg,
             )
@@ -352,12 +376,11 @@ class GazePipeline:
             # smoothed the same way, whenever a fixation is already confirmed.
             filtered_iris_pitch_deg = self._pitch_smoother_for(track_id).filter(iris_pitch_deg, dt_seconds)
 
-        fused = fuse(head_yaw_deg, bearing, filtered_iris_yaw_deg, fixation_state.is_fixating, self.max_eye_head_deg)
-        reason = "ok" if fused.source != SOURCE_HEAD else "iris not yet fixating or implausible vs head"
-        geometric_yaw, geometric_pitch = (
-            (filtered_iris_yaw_deg, filtered_iris_pitch_deg) if fused.source != SOURCE_HEAD
-            else (head_yaw_deg, head_pitch_deg)
+        fused = fuse(
+            head_yaw_deg, head_pitch_deg, filtered_iris_yaw_deg, filtered_iris_pitch_deg,
+            fixation_state.is_fixating, self.max_eye_head_deg,
         )
+        reason = "ok" if fused.source != SOURCE_HEAD else "iris not yet fixating or implausible vs head"
         return self._apply_iris_veto(
             GazeTrackResult(
                 fused.gaze_robot_deg,
@@ -367,7 +390,7 @@ class GazePipeline:
                 reason,
                 filtered_iris_yaw_deg if filtered_iris_yaw_deg is not None else 0.0,
                 face_bbox_frame,
-                geometric=geometric(geometric_yaw, geometric_pitch, fused.source),
+                geometric=geometric(fused),
             ),
             gate_result.iris_horiz_pos, head_yaw_deg,
         )

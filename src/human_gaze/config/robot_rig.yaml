@@ -18,13 +18,15 @@
 # size - measure them on the real robot (tape measure, robot standing in its
 # normal pose) and replace them.
 #
-# NOT set here - camera_hfov_deg (in human_gaze.yaml AND human_head_pose.yaml,
-# keep both equal): the pipeline assumes an undistorted (pinhole) image, and a
-# 146 deg lens is fisheye-like, so putting 146 there would make the person's
-# bearing wrong by up to ~20 deg mid-frame. Feed the pipeline a RECTIFIED
-# image (image_proc rectify with the robot's camera_info) and set
-# camera_hfov_deg = 2 * atan(image_width / (2 * fx)), with fx = K[0] of the
-# rectified camera_info. See docs/context/gaze.md.
+# Camera intrinsics are NOT set here: gaze_node and head_pose_node read them
+# from the camera's sensor_msgs/CameraInfo (K + distortion: plumb_bob,
+# rational_polynomial or equidistant/fisheye), by default the camera_info
+# topic next to the image topic, or from a calibration file
+# (camera_info_file in human_gaze.yaml AND human_head_pose.yaml). Until one
+# arrives they fall back to camera_hfov_deg as an undistorted pinhole, which
+# is wrong for a 146 deg lens (~20 deg off halfway to the edge) - so leave
+# camera_hfov_deg at 70 and make sure the R1's camera_info is published and
+# calibrated (an all-zero K is ignored). See docs/context/gaze.md.
 
 gaze_node:
   ros__parameters:

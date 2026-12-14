@@ -5,8 +5,9 @@
   <version>0.0.1</version>
   <description>
     Per-person awareness over time ("knows the robot is there"), accumulated
-    per track_id from human_gaze's sees_robot decisions: the first dimension
-    of the per-ID aggregation stage.
+    per track_id from human_gaze's sees_robot decisions, gestures toward the
+    robot, movement reactions to it and a proximity prior: the first
+    dimension of the per-ID aggregation stage.
   </description>
   <maintainer email="lauramuresan420@gmail.com">Laura</maintainer>
   <license>Apache-2.0</license>
@@ -15,6 +16,8 @@
 
   <depend>rclpy</depend>
   <depend>human_awareness_msgs</depend>
+  <depend>nav_msgs</depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>

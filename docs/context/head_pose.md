@@ -17,9 +17,12 @@ doc," that PDF is what's meant.
 ## What it is
 
 For each tracked person, estimates their head orientation (pitch/yaw/roll)
-via 6DRepNet360, combines it with that person's position in frame to get
-their bearing from the camera, and derives a single "gaze_robot_deg" angle:
-how far the person's head is turned away from directly facing the robot.
+via 6DRepNet360 and derives a single `gaze_robot_deg` angle: the true 3D
+angle, from yaw and pitch together, between where the head points and the
+direction from the head to the camera (0 = facing the camera, unsigned).
+The angle to the robot's own centre, offset from the camera, is computed
+downstream in `human_gaze` (`theta_to_robot_deg`, see `gaze.md`). The
+person's bearing from the camera is still published, for information only.
 This is the first piece of the actual *awareness* signal the whole project
 is for - everything before this (`human_perception`, `human_tracking`)
 answers "where are the people," this answers "are they looking at us."
@@ -124,26 +127,45 @@ head case has to actually be representable, not just the near-frontal range.
   this, the node estimated a pose for LOST tracks too, so
   `human_head_pose/head_poses` (and bags recorded from it) carried
   stale-crop poses marked valid.
-- **Bearing-corrected gaze angle, not raw yaw.** A head-pose network trained
-  on cropped-and-centered face patches has no way to know where in the frame
-  that crop came from - appearance alone can't distinguish "centered and
-  facing the camera" from "off to the side and turned to still look at the
-  camera" (both produce a visually frontal crop). So raw yaw alone measures
-  orientation *relative to the camera-to-face viewing ray*, not relative to
-  the camera's fixed optical axis - correct for a centered subject, wrong by
-  exactly that person's bearing angle otherwise. `geometry.py` computes that
-  bearing (pure pinhole-model azimuth from the bbox's x-position and a
-  configurable `camera_hfov_deg`- doesn't need depth, since azimuth from a
-  horizontal pixel offset is depth-independent) and subtracts it:
-  `gaze_robot_deg = head_yaw_deg - bearing_deg`. This is standard practice in
-  gaze-target-estimation work that needs to detect "looking at the camera"
-  for off-center subjects, not a correction invented for this project.
-- **`camera_hfov_deg` is a bare parameter, not read from `CameraInfo`.** The
-  bearing calculation needs *some* notion of the camera's field of view;
-  reading real intrinsics from a `CameraInfo` topic would be more correct
-  but is more plumbing than a first version needs. Defaulted to 70° (a
-  common webcam/robot-camera ballpark) and documented as needing real
-  calibration per actual deployment camera - see "Not done yet".
+- **Head angles are ray-relative, so the angle to the camera needs no
+  bearing correction (2026-11-30, requirement AW-10).** A head-pose network
+  trained on cropped-and-centered face patches has no way to know where in
+  the frame that crop came from: a person at the image edge looking into
+  the lens shows a frontal face, and gets yaw ~0, pitch ~0. So
+  6DRepNet360's yaw/pitch are the head's orientation *relative to the
+  camera-to-head viewing ray*, and that is already the angle to the camera.
+  `geometry.angle_to_camera_deg` turns (yaw, pitch) into a 3D unit vector
+  (`yaw_pitch_to_vector`, the same convention as MobileGaze's `gaze_to_3d`)
+  and takes its angle to "straight back along the ray":
+  `gaze_robot_deg = arccos(cos(yaw) * cos(pitch))`, 0..180, unsigned. Pitch
+  now counts as much as yaw (a head tilted 35° down with yaw 0 reads 35°,
+  where the old formula read 0).
+  The design doc's `arccos(face · -ray)` with `face = R · [0,0,1]` in the
+  optical frame is the same angle: the fixed convention rotation is
+  `diag(-1, 1, -1)` (model frontal face is +z, positive yaw is image-left;
+  pinned by `test/test_geometry.py` against `_face_direction_pitch_yaw`),
+  and the rotation from the ray frame into the optical frame
+  (`human_gaze.camera_model.ray_frame_to_camera_frame`) cancels out when
+  the target is the camera. It matters only when the target is somewhere
+  else, which is the robot-centre test in `human_gaze`.
+  Before this, `gaze_robot_deg` was `head_yaw_deg - bearing_deg`: a signed
+  2D angle, -180..180, that ignored pitch and treated yaw as if it were
+  measured from the optical axis. Off-centre people looking into the lens
+  were then read as turned away by their own bearing, and phase 2 had the
+  same error in 3D (its gaze vector was taken as an optical-frame vector).
+  See "Ray-relative, not axis-relative" under "Empirical validation" for
+  the evidence.
+- **Intrinsics come from `CameraInfo`, `camera_hfov_deg` is the fallback
+  (AW-11, 2026-12-10).** Here they only set the published `bearing_deg`
+  (azimuth of the bbox centre's viewing ray), which nothing decides on
+  anymore; `human_gaze` uses the same model where it does matter. The lens
+  model (`camera_model.py`: K plus plumb_bob / rational_polynomial /
+  equidistant distortion) and the choice between `camera_info_file`, the
+  `camera_info` topic next to the image topic, and the `camera_hfov_deg`
+  pinhole (default 70°, a common webcam ballpark) live in this package
+  (`camera_info_source.py`) so `head_pose_node` and `gaze_node` share
+  one implementation - see `gaze.md`, "Camera model: camera_info,
+  fisheye (AW-11)". With no distortion `bearing_deg` is unchanged.
 - **Vendored model, not a pip dependency** (`sixdrepnet360.py`, adapted from
   `github.com/thohemp/6DRepNet360`, MIT-licensed): the official repo only
   ships training/eval scripts, no demo/inference entry point ("Usage: Coming
@@ -206,7 +228,8 @@ whatsapp2 test clip instead:
   angle left for the rotation to alias onto. Roll is still read from the
   Euler decomposition (unaffected - it's yaw/pitch that aliased into each
   other and into roll, not roll in isolation) and isn't used by
-  `gaze_robot_deg` anyway, only shown for display.
+  `gaze_robot_deg` anyway (roll about the face's own axis doesn't change
+  where it points), only shown for display.
   Re-verified on the same 5-person back-facing clip: all five now read
   large-magnitude yaw (90°-179°, all correctly "not facing the camera"),
   and the aggregate "LOOKING AT ROBOT" rate on that clip dropped from 67%
@@ -225,11 +248,31 @@ whatsapp2 test clip instead:
   matches the common Hopenet/300W-LP-family convention, now confirmed
   against this project's own crop pipeline rather than assumed from the
   paper.
-- **Not yet confirmed**: the bearing-correction term's sign specifically -
-  that needs a frame where someone off-center is *actually looking at the
-  camera* (the one case raw yaw and bearing-corrected yaw disagree on), which
-  none of the available footage happens to contain. Until that's checked,
-  trust `gaze_robot_deg`'s magnitude more than cases near its sign boundary.
+- **Ray-relative, not axis-relative (2026-11-30).** The bearing-correction
+  sign was never confirmed, because the correction itself was wrong: yaw
+  and pitch are relative to the viewing ray. Evidence, all from the
+  labeled `whatsapp_1017` clip (576x1024 portrait, 70° HFOV assumed,
+  bearings -32..+29°, faces 10-40° above the optical axis):
+  - Theory: the network's input is a resized crop with no position in it,
+    so it can only report what the crop shows, and an off-centre face
+    looking into the lens shows a frontal face.
+  - The iris-position veto (`gaze.md`): where the iris sits between the eye
+    corners while looking at the camera depends on the eye-in-head angle,
+    i.e. the head's angle to the viewing ray. The fit worked against raw
+    yaw and not at all against `yaw - bearing` (slope ~0).
+  - Separating labeled "looking" from "not looking" (AUC, head pose only,
+    head pixel from the bbox): raw `|yaw|` 0.850 vs `|yaw - bearing|`
+    0.794; in 3D, angle to the camera read ray-relative 0.829 vs the old
+    phase-2 optical-frame reading 0.798. Truly-looking frames read a median
+    16.7° from the camera ray-relative, 31.2° the old way.
+  - Head pitch on "looking" frames has a median of +5° while the ray to the
+    face points ~24° up. Read optical-frame, these people would all have
+    been looking ~20-30° over the camera.
+  Yaw alone is not decisive (the slope of yaw against bearing on looking
+  frames is 0.63, between the two readings): people in conversation keep
+  their heads partly turned toward each other and look at the camera with
+  their eyes, which confounds it. Full chain on the same clip, before ->
+  after: precision 0.829 -> 0.855, recall 0.861 -> 0.905 (see `gaze.md`).
 - **Full-video run, with the on-screen "looking at the robot" label**
   (`scripts/test_head_pose_on_video.py`, `--aware-threshold-deg` default 45°):
   run on both real whatsapp test clips (the same ones `human_tracking` used -
@@ -280,7 +323,10 @@ whatsapp2 test clip instead:
 | `weights_path` | `""` (use cached/downloaded default) | 6DRepNet360 weights override |
 | `device` | `cpu` | `cuda:0` etc. for the pose estimator |
 | `min_keypoint_conf` | 0.3 | shoulder confidence required to trust the neck estimate |
-| `camera_hfov_deg` | 70.0 | assumed horizontal field of view, for the bearing calculation |
+| `camera_hfov_deg` | 70.0 | pinhole fallback for the informational `bearing_deg`, used only while no camera_info is available |
+| `camera_info_topic` | `""` = the `camera_info` next to `image_topic` (after remapping) | lens K + distortion; not in the yaml, so `full_pipeline.launch.py camera_info_topic:=` can set it |
+| `camera_info_file` | `""` | calibration YAML (`cameracalibrator` format); if set, used instead of the topic |
+| `image_is_rectified` | false | `image_topic` is already rectified: use CameraInfo's `P`, no distortion |
 | `head_k_h` | 0.8 | head crop height, as a multiple of `scale` |
 | `head_scale_alpha` | 1.7 | weight on the neck-to-nose term in `scale = max(shoulder_width, alpha * neck_to_nose)` |
 | `crop_margin` | 0.2 | fractional padding added to the crop on each side |
@@ -288,51 +334,36 @@ whatsapp2 test clip instead:
 
 ## Not done yet
 
-- **No real camera intrinsics** - `camera_hfov_deg` is a guessed default,
-  not calibrated per deployment camera. Wrong FOV directly biases
-  `bearing_deg` and therefore `gaze_robot_deg` for anyone off-center. The
-  design doc also undistorts via a real `CameraInfo` (K, D) before computing
-  the radius direction - not done here at all, FOV-only.
-- **Bearing-correction sign unconfirmed** (see "Empirical validation" above)
-  - needs a deliberate test photo, not just real footage of opportunity.
-- **`gaze_robot_deg` is a simplified 2D approximation, not the design doc's
-  full 3D treatment.** The doc computes an actual 3D face-direction vector
-  (`R · [0,0,1]`, in the camera's optical frame) and takes
-  `arccos(face_direction · -radius_direction)` against the real 3D
-  direction to the robot - which naturally folds in pitch (a person tilting
-  their head up/down while still looking at the robot is still "looking,"
-  which the formula below can't currently represent) and doesn't need the
-  dataset's own axis convention to line up with anything by assumption.
-  `head_pose_estimator.py` now also derives yaw from that same `R · [0,0,1]`
-  vector (see "Empirical validation" above - this started as a correctness
-  fix for a real aliasing bug, not an attempt at the doc's full treatment),
-  but only its azimuth component, flattened back to 2D before combining
-  with `bearing_deg` - so it's closer to the doc's approach than before,
-  still short of it. Skips the "rotație fixă de convenție" (dataset axes ->
-  camera optical frame) step the doc calls for, which wasn't implemented
-  here since guessing that fixed rotation's exact convention wrong would be
-  exactly the kind of plausible-but-silently-wrong bug this project has
-  otherwise been careful to avoid. Revisit if pitch-while-looking-away
-  turns out to matter, or once there's a way to validate the fixed rotation
-  against real data.
-- **No distance/3D-position estimate, so no cone-based "vede robotul"
-  threshold.** The doc's actual decision rule is geometric: a visual cone
-  `atan(robot_radius_m / distance)` (`robot_radius_m=0.3`) plus
-  `peripheral_buffer_deg=5` and `theta_contact_deg=12` for direct contact,
-  widened by `head_only_extra_deg=15` when only head pose (no gaze) is
-  available - not a flat angle cutoff. This project has no distance
-  estimate yet (the doc's own fallback chain is ground-plane height ->
-  `shoulder_width_prior_m=0.40` -> `person_height_prior_m=1.70`, none of
-  it built), so `scripts/test_tracking_and_head_pose_on_video.py`'s
-  `--aware-threshold-deg` (default 45°) is a flat-angle stand-in for demo
-  purposes only, explicitly not the calibrated decision rule.
+- **No deployment camera calibrated yet** - the camera_info path (AW-11)
+  is tested on synthetic lenses only; every run so far used the
+  `camera_hfov_deg` guess. Here that only affects the informational
+  `bearing_deg`; `gaze_robot_deg` (angle to the camera) does not depend on
+  it. In `human_gaze` it sets the ray used to aim at the robot's centre, so
+  the robot's camera needs a calibrated `camera_info` (see `gaze.md`).
+  The networks also still see distorted face crops on a fisheye image.
+- **Ray-frame roll is a convention, not measured.** Turning a ray-relative
+  direction into the optical frame keeps the ray frame's x axis level
+  (`camera_model.ray_frame_to_camera_frame`). The real "crop frame" is not
+  exactly orthonormal off-axis; the choices differ at second order in the
+  off-axis angles, and not at all for the angle to the camera itself.
+- **Pitch sign checked on one frame only** (head turned up -> +25°), plus
+  the labeled clip's looking frames reading slightly positive while faces
+  sit above the camera. Yaw's sign was confirmed on a profile crop.
+- **The cone-based "vede robotul" decision lives in `human_gaze`**, not
+  here. `scripts/test_tracking_and_head_pose_on_video.py` runs the same
+  phase-2 test straight off head pose; its `--aware-threshold-deg` (default
+  45°, now on the 3D angle to the camera) is only the fallback for frames
+  with no distance estimate.
 - **Crop isn't oriented to a leaning body** (see "Design decisions") -
   always a vertical-axis crop, not one tilted along the hip-to-neck axis.
 - **Not tested against a live camera topic or alongside `human_tracking_node`
   actually running live** - same gap `human_tracking`'s own "Not done yet"
   notes for itself, inherited here since this node depends on that one's
   output.
-- **No automated test suite**, consistent with the other packages so far.
+- **Tests cover only the geometry** (`test/test_geometry.py`: the
+  angle to the camera and the estimator's yaw/pitch convention;
+  `test/test_camera_model.py`: pixel -> ray for fisheye, plumb_bob and the
+  pinhole fallback), not the crop or the model.
 - **No notion of what "aware" means here** - this node produces the angle.
   Awareness over time is `human_awareness`, built on `human_gaze`'s
   `sees_robot` (see `docs/context/awareness.md`).

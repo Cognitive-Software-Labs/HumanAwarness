@@ -22,7 +22,9 @@ from sensor_msgs.msg import Image
 
 from human_awareness_msgs.msg import PersonDetectionArray
 from human_head_pose.adapters import extract_head_crop, has_fresh_keypoints, person_detection_to_bbox_keypoints
-from human_head_pose.geometry import bearing_deg, gaze_robot_deg
+from human_head_pose.camera_info_source import CameraModelSource
+from human_head_pose.camera_model import bearing_deg_at
+from human_head_pose.geometry import angle_to_camera_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 
 
@@ -56,6 +58,10 @@ class HeadPoseNode(Node):
         self.crop_margin = self.get_parameter("crop_margin").value
         self.min_head_px = self.get_parameter("min_head_px").value
 
+        # Pixel -> ray model for bearing_deg: camera_info if available, else
+        # camera_hfov_deg as a pinhole (see camera_info_source).
+        self.camera_model_source = CameraModelSource(self, image_topic, self.camera_hfov_deg)
+
         self.get_logger().info(f"Loading 6DRepNet360 head pose estimator on device '{device}'")
         self.estimator = HeadPoseEstimator(weights_path=weights_path, device=device)
 
@@ -78,7 +84,8 @@ class HeadPoseNode(Node):
 
     def _on_synced_pair(self, image_msg: Image, detections_msg: PersonDetectionArray) -> None:
         frame = self.bridge.imgmsg_to_cv2(image_msg, desired_encoding="bgr8")
-        image_width = frame.shape[1]
+        image_height, image_width = frame.shape[:2]
+        camera_model = self.camera_model_source.model_for(image_width, image_height)
 
         bbox_keypoints = [person_detection_to_bbox_keypoints(det) for det in detections_msg.detections]
         # No crop for a LOST_* track, so no pose and head_pose_valid=False
@@ -105,13 +112,13 @@ class HeadPoseNode(Node):
             det.head_pose_valid = pose is not None
             if pose is not None:
                 pitch, yaw, roll = pose
-                x1, _y1, x2, _y2 = bbox_xyxy
-                bearing = bearing_deg((x1 + x2) / 2.0, image_width, self.camera_hfov_deg)
+                x1, y1, x2, y2 = bbox_xyxy
+                bearing = bearing_deg_at((x1 + x2) / 2.0, (y1 + y2) / 2.0, camera_model)
                 det.head_pitch_deg = pitch
                 det.head_yaw_deg = yaw
                 det.head_roll_deg = roll
                 det.bearing_deg = bearing
-                det.gaze_robot_deg = gaze_robot_deg(yaw, bearing)
+                det.gaze_robot_deg = angle_to_camera_deg(yaw, pitch)
             out.detections.append(det)
 
         self.head_poses_pub.publish(out)
