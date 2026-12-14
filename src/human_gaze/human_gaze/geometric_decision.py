@@ -28,10 +28,24 @@ class GeometricGazeResult:
     theta_to_robot_deg: float | None  # angle between the gaze vector and the true direction to the robot
     sees_robot: bool
     direct_contact: bool
+    below_robot_deg: float | None = None  # how far below the robot the gaze points (vertical angle, + = below)
 
 
 def robot_cone_half_angle_deg(distance_m: float, robot_radius_m: float) -> float:
     return math.degrees(math.atan(robot_radius_m / distance_m))
+
+
+def below_robot_deg(gaze_vector: np.ndarray, direction_to_robot: np.ndarray) -> float:
+    """Vertical angle between where the person looks and the direction to
+    the robot, + = looking below the robot. Elevations are taken against
+    the camera's own horizontal plane (optical y is down), so this is exact
+    for a level camera and off by at most its tilt otherwise."""
+
+    def elevation_deg(v: np.ndarray) -> float:
+        v = v / np.linalg.norm(v)
+        return math.degrees(math.asin(max(-1.0, min(1.0, -float(v[1])))))
+
+    return elevation_deg(direction_to_robot) - elevation_deg(gaze_vector)
 
 
 def evaluate(
@@ -44,6 +58,7 @@ def evaluate(
     theta_contact_deg: float = 12.0,
     peripheral_buffer_deg: float = 5.0,
     head_only_extra_deg: float = 35.0,
+    head_only_max_below_deg: float = 30.0,
 ) -> GeometricGazeResult:
     """`gaze_vector` is in the camera optical frame - head pose and MobileGaze
     report ray-relative angles, so callers rotate them out of the head's ray
@@ -58,7 +73,15 @@ def evaluate(
     `sees_robot`, not `direct_contact`: a widened peripheral allowance
     makes sense for head pose's coarser precision, but "direct eye
     contact" shouldn't get easier to claim just because the more precise
-    (iris) signal wasn't available this frame."""
+    (iris) signal wasn't available this frame.
+
+    The head-only allowance is meant for eyes turned sideways toward the
+    robot. A head tipped down past `head_only_max_below_deg` below the
+    robot is someone looking at a phone, a table or their hands - on the
+    R1 that alone was 69 of 158 false "looking" frames - so a head-only
+    frame that far below never counts as `sees_robot`. Measured against the
+    direction to the robot, not the camera, so a robot body well below its
+    camera still counts as looked at."""
     if person_position_camera_frame is None:
         return GeometricGazeResult(None, distance_method, None, False, False)
 
@@ -73,6 +96,9 @@ def evaluate(
     theta_deg = angle_between_deg(gaze_vector, direction_to_robot)
     cone_deg = robot_cone_half_angle_deg(distance_m, robot_radius_m)
     extra_deg = head_only_extra_deg if source == "head" else 0.0
+    below_deg = below_robot_deg(gaze_vector, direction_to_robot)
     sees_robot = theta_deg <= cone_deg + peripheral_buffer_deg + extra_deg
+    if source == "head" and below_deg > head_only_max_below_deg:
+        sees_robot = False
     direct_contact = theta_deg <= theta_contact_deg
-    return GeometricGazeResult(distance_m, distance_method, theta_deg, sees_robot, direct_contact)
+    return GeometricGazeResult(distance_m, distance_method, theta_deg, sees_robot, direct_contact, below_deg)

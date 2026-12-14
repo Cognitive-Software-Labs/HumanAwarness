@@ -130,6 +130,41 @@ class CameraIntrinsics:
         out = cv2.undistortPointsIter(pts.reshape(-1, 1, 2), self.camera_matrix(), d, None, None, _UNDISTORT_CRITERIA)
         return out.reshape(-1, 2)
 
+    def project(self, rays) -> np.ndarray:
+        """(N, 3) directions in the optical frame -> (N, 2) pixels; the inverse
+        of `rays`. NaN where a direction can't be imaged: behind the camera
+        for pinhole / plumb_bob, at or past 180 deg off-axis for fisheye."""
+        r = np.asarray(rays, dtype=np.float64).reshape(-1, 3)
+        out = np.full((len(r), 2), np.nan)
+        if self.distortion_model == EQUIDISTANT:
+            k = (list(self.distortion)[:4] + [0.0] * 4)[:4]
+            rho = np.hypot(r[:, 0], r[:, 1])
+            theta = np.arctan2(rho, r[:, 2])
+            t2 = theta * theta
+            theta_d = theta * (1 + t2 * (k[0] + t2 * (k[1] + t2 * (k[2] + t2 * k[3]))))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                scale = np.where(rho > 1e-12, theta_d / rho, 1.0 / np.maximum(r[:, 2], 1e-12))
+            ok = theta < math.pi - 1e-6
+            xd, yd = r[:, 0] * scale, r[:, 1] * scale
+        else:
+            ok = r[:, 2] > 1e-9
+            z = np.where(ok, r[:, 2], 1.0)
+            x, y = r[:, 0] / z, r[:, 1] / z
+            if self.has_distortion:
+                d = list(self.distortion) + [0.0] * 8
+                k1, k2, p1, p2, k3 = d[:5]
+                k4, k5, k6 = d[5:8]
+                r2 = x * x + y * y
+                radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+                xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+                yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+            else:
+                xd, yd = x, y
+        u = self.fx * xd + self.skew * yd + self.cx
+        v = self.fy * yd + self.cy
+        out[ok] = np.column_stack((u, v))[ok]
+        return out
+
     def normalized(self, u: float, v: float) -> tuple[float, float]:
         x, y = self.normalized_points([(u, v)])[0]
         return float(x), float(y)

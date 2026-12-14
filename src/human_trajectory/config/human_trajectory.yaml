@@ -1,0 +1,69 @@
+trajectory_node:
+  ros__parameters:
+    detections_topic: human_gaze/gazes
+    trajectory_topic: human_trajectory/people
+    image_topic: /camera/image_raw  # not subscribed: only locates the camera_info next to it
+    camera_hfov_deg: 70.0  # pinhole fallback until a camera_info arrives - keep equal to human_gaze.yaml / human_head_pose.yaml
+    camera_info_file: ""  # calibration YAML instead of the camera_info topic (see human_gaze.yaml)
+    image_is_rectified: false
+
+    # --- Frames (G1, docs/context/trajectory.md) ---
+    # world_frame and ground_frame are launch arguments (human_trajectory.launch.py,
+    # full_pipeline.launch.py), not set here:
+    #   world_frame  (default odom) - positions in this frame, via tf; none = no tf: the
+    #                static camera_height_m / camera_pitch_deg from robot_rig.yaml,
+    #                positions in "camera_ground" under a camera that must not move.
+    #   ground_frame (default base_footprint) - a frame whose z = 0 is the floor, z up
+    #                (REP-120); gives the camera's height and tilt for the ankle tier.
+    camera_frame: ""  # "" = the detections' header.frame_id (the camera image's)
+    tf_timeout_s: 0.05  # how long to wait for tf at a frame's stamp
+
+    # --- Distance tiers: ankle on the floor, then shoulder width, then height ---
+    min_keypoint_conf: 0.3
+    shoulder_width_prior_m: 0.40
+    person_height_prior_m: 1.70
+
+    # --- Measurement noise (G2): range is much worse than bearing ---
+    ground_plane_range_sigma_frac: 0.05  # 1-sigma range error / range, ankle tier
+    ground_plane_pitch_sigma_deg: 1.0  # camera tilt error; range error ~ range^2 / height * this
+    shoulder_width_range_sigma_frac: 0.15  # real shoulder widths spread ~+-15% around the prior, more when turned
+    height_range_sigma_frac: 0.20
+    bearing_sigma_deg: 2.0  # across-ray error (keypoint jitter, calibration)
+    min_position_sigma_m: 0.05
+
+    # --- Filter and window (G2) ---
+    accel_sigma_mps2: 1.0  # how hard a pedestrian can change velocity
+    init_speed_sigma_mps: 1.0  # a new track's unknown velocity
+    traj_window_s: 2.0  # velocity/heading = least-squares slope of the filtered positions over this window
+    min_velocity_window_s: 1.0  # no velocity until the window covers this much (0.5 s gave +-0.8 m/s of noise)
+    min_velocity_samples: 5
+    heading_min_speed_mps: 0.15  # below this a person stands still and has no heading (design doc's stop_speed_mps)
+    motion_z: 3.0  # ...and the speed must also clear this many standard errors of the fit to count as moving (2-D: ~1% false)
+    max_speed_mps: 3.0  # a faster window velocity is not a person (keypoint drift): velocity unknown
+    max_gap_s: 1.0  # unmeasured for longer: restart the track's filter where they reappear
+
+    # --- Plausibility (G3) ---
+    max_distance_m: 15.0  # farther from the camera: rejected
+    max_jump_m: 2.0  # farther from where the filter expected them, and ...
+    jump_gate: 13.8  # ... statistically implausible there (Mahalanobis^2, 2 dof, 0.1%): rejected
+    reset_after_rejections: 3  # this many rejections in a row that agree with each other restart the filter there
+
+    # --- Collision course (G4) ---
+    # Each person with a position and velocity is extrapolated over the horizon
+    # against the robot's future motion: along the planned path (nav_msgs/Path)
+    # while a fresh one exists, else the robot's own velocity (tf), else (no tf)
+    # a robot standing at the static rig's position. On course = the predicted
+    # separation drops below robot_radius_m + person_radius_m +
+    # collision_margin_m + the person's position_std_m. Leans toward flagging:
+    # a false "on course" only makes the robot cautious.
+    path_topic: /plan  # Nav2's global plan; "" = no plan, robot's own motion only
+    path_timeout_s: 10.0  # a plan older than this is ignored (Nav2 republishes on replan); 0 = never stale
+    collision_horizon_s: 5.0
+    collision_step_s: 0.1
+    person_radius_m: 0.25
+    collision_margin_m: 0.2
+    stop_speed_mps: 0.15  # slower = standing still, not extrapolated (design doc's stop_speed_mps)
+    path_speed_floor_mps: 0.3  # robot speed assumed along a plan while it is (still) standing
+    robot_velocity_window_s: 0.5  # robot velocity = its displacement in tf over this window
+    # robot_radius_m and (static rig only) camera_offset_right_m / camera_offset_forward_m
+    # come from human_gaze's robot_rig.yaml.

@@ -825,6 +825,142 @@ whose call changed):
   "looking" and add 16 false positives on the labeled clip; 45 gets 45/50
   and 19/21.
 
+### Empirical validation: R1 footage and the below-robot limit (2026-12-14)
+
+First labels on robot footage: R1 run `r1_20261118_122231` (eye camera,
+1280x720, 10 fps), P1 and P2 labeled looking / not looking over 791
+frames (only 13 "looking"), plus a noticed moment each. Also
+`whatsapp_1117_04`, P2 and P3 over 769 frames. Replays:
+`scripts/test_tracking_head_pose_and_gaze_on_video.py` on the GPU with R1
+rig values for the R1 clip (`--camera-height-m 1.10 --camera-offset-right-m
+-0.03 --camera-offset-down-m 0.25 --camera-offset-forward-m -0.08`, 70°
+pinhole: no calibration for the R1's 146° lens). The replay numbers P1/P2
+the other way round from the live run, so its score uses a copy of the
+labels with tracks 1 and 2 swapped.
+
+| clip | P | R | FP rate | TP | FP | FN |
+|---|---|---|---|---|---|---|
+| `whatsapp_1017` (unchanged by this) | 0.855 | 0.905 | 0.080 | 536 | 91 | 56 |
+| `whatsapp_1117_04` (unchanged by this) | 0.662 | 0.911 | 0.119 | 143 | 73 | 14 |
+| R1, live on 2026-11-18 (old 2D angle) | 0.055 | 0.846 | 0.241 | 11 | 188 | 2 |
+| R1, current code, before | 0.054 | 0.692 | 0.203 | 9 | 158 | 4 |
+| R1, current code + `head_only_max_below_deg` 30 | 0.083 | 0.692 | 0.127 | 9 | 99 | 4 |
+
+What the R1 errors are, from the frames:
+- **Head down at a phone or the table counts as "looking".** Seated people
+  4-5 m away bend their head 35-40° down to a phone; the 3D angle to the
+  robot (~33-36°) sits inside the head-only tolerance (~43°: 35 + 5 + the
+  robot's ~3° cone). `head_only_extra_deg` exists for eyes turned
+  *sideways* toward the robot, not for a head bent down, so head-only
+  frames looking more than `head_only_max_below_deg` (30°) below the robot
+  no longer count as `sees_robot` (`geometric_decision.below_robot_deg`:
+  elevation of the direction to the robot minus that of the gaze, so a
+  robot body well below its camera still counts as looked at). Iris frames
+  aren't limited. 158 -> 99 false frames on the R1 clip, nothing changed on
+  either phone clip. Offline sweep (on ray-relative head pitch): 30° / 25° /
+  20° gave R1 89 / 85 / 81 false frames with no cost on the phone clips; 15°
+  started losing real looks there (1017 recall 0.905 -> 0.880).
+- **Face toward the robot, eyes on a phone** (most of the remaining false
+  frames, e.g. P1 at frames ~10 and ~160-330). The head is only 10-20°
+  down, so no head-angle rule separates this from a real look; at 4.3 m
+  the face is too small for MediaPipe (`mp_min_head_px`), so there is no
+  eye reading. Needs eye information (higher resolution, a calibrated lens)
+  or more frames, not a tighter head threshold.
+- **The iris veto removed real looks**: P2's look at frame 106 (offset
+  0.13) and P1's at 109-112 (0.13-0.19) against the 0.12 limit, which was
+  fitted on one phone clip. The R1's lens runs on the 70° pinhole fallback,
+  which bends exactly the off-centre geometry the veto relies on.
+
+Awareness on this clip (noticed moments P1 @108, P2 @106): P2 detected
++17.6 s late before the limit, +32.7 s after it (the frames that raised it
+earlier were head-down ones); P1 is still "aware" from frame 17, about 9 s
+early, from frames 3-10 (face toward the camera, eyes on a phone) and the
+phone posture hovering at -29..-32° on a few frames. Two labeled people, so
+treat these as cases, not rates.
+
+### Head-crop upscaling: tried, kept off (2026-12-14)
+
+Question: the R1's eyes are ~11 px wide at 4-5 m (p10-p90 9-12.5 px on
+`r1_20261118_122231`'s facing frames; 8.7 px median on `whatsapp_1117_04`)
+- would super-resolving the head crop on the GPU give the eye stage usable
+input?
+
+**What actually blocks the eye stage** (facing frames, `|yaw| < 45°`,
+`--min-eye-px 6` so the size check doesn't hide the later ones): R1 - 49%
+"iris not yet fixating or implausible vs head", 28% "eyes closed (blink)"
+(false blinks: EAR is noise on 3-4 px tall eyes), 21% no face, 10 frames ok;
+`1117_04` - 75% not fixating, 23% blink. MobileGaze's raw yaw moves a median
+8.5° (R1) / 12.5° (`1117_04`) between consecutive frames, so the 4°/300 ms
+fixation check almost never holds. Lowering `min_eye_px` to 8 or 6 (=
+plain bicubic, which is what MediaPipe does internally anyway) changed no
+score on any of the four labeled clips.
+
+**Tried**: `upscaler.CropUpscaler` (any `spandrel`-loadable SR checkpoint),
+applied to the head crop before MediaPipe and MobileGaze
+(`GazePipeline(head_upscaler=...)`; `min_eye_px` stays in original pixels,
+MobileGaze gets its face crop from the upscaled crop, `face_bbox_xyxy` is
+mapped back to frame pixels). Two x4 models, weights in
+`~/.cache/human_gaze/sr/`: SwinIR-M classical (fidelity-trained, no GAN) and
+Real-ESRGAN x4plus (GAN), from the official releases
+(`github.com/JingyunLiang/SwinIR/releases/download/v0.0/001_classicalSR_DF2K_s64w8_SwinIR-M_x4.pth`,
+`github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth`). Face-restoration models (GFPGAN, CodeFormer) were
+left out on purpose: their face prior draws plausible eyes, which is the
+detail gaze is read from.
+
+| Clip | Upscaler | P | R | FP | FN | iris-sourced frames |
+|---|---|---|---|---|---|---|
+| whatsapp_1017 | none | 0.855 | 0.905 | 91 | 56 | 11 |
+| | SwinIR | 0.858 | 0.905 | 89 | 56 | 18 |
+| | Real-ESRGAN | 0.846 | 0.899 | 97 | 60 | 10 |
+| whatsapp_1117_04 | none | 0.662 | 0.911 | 73 | 14 | 0 |
+| | SwinIR | 0.679 | 0.955 | 71 | 7 | 0 |
+| | Real-ESRGAN | 0.688 | 0.815 | 58 | 29 | 0 |
+| R1 122231 | none | 0.083 | 0.692 | 99 | 4 | 0 |
+| | SwinIR | 0.089 | 0.846 | 113 | 2 | 2 |
+| | Real-ESRGAN | 0.094 | 0.692 | 87 | 4 | 3 |
+| R1 122749 | none | 0.647 | 0.935 | 47 | 6 | 0 |
+| | SwinIR | 0.664 | 0.924 | 43 | 7 | 0 |
+| | Real-ESRGAN | 0.750 | 0.913 | 28 | 8 | 1 |
+
+- **The eye stage still almost never sources gaze** (0-18 frames a clip);
+  frame-to-frame MobileGaze jitter stays 7-14°.
+- **Every score change comes from the iris-position veto**, whose
+  `iris_horiz_pos` moves when MediaPipe's landmarks move on the upscaled
+  crop. Real-ESRGAN fires it more (R1 122231 518 -> 626 frames, 122749
+  37 -> 62, 1117_04 93 -> 134): fewer false "looking" frames, but recall on
+  1117_04 drops 0.911 -> 0.815. Side by side
+  (`test_output/upscale_check/eyes_side_by_side.png`) it draws lid creases,
+  under-eye shadows and a rounder iris that aren't in the frame, and
+  MediaPipe's iris dot follows them - so its vetoes rest on invented
+  pixels, against "prefer unknown over false aware". A plain stricter veto
+  limit would be the honest way to get the same effect (not tried).
+- SwinIR looks like a slightly sharper bicubic; small, mixed changes.
+- **Phone clips**: both are 1024x576 WhatsApp recompressions, so even at
+  1.4-1.7 m the eyes are only ~12 px (1017) and ~8.6 px (1117_04) wide -
+  about R1-sized. On 1017 the iris is visible and MediaPipe's landmarks
+  barely move with either model (iris-sourced frames 11 -> 18 with SwinIR,
+  scores within 0.01). On 1117_04 track 2 wears sunglasses
+  (`test_output/upscale_check/eyes_side_by_side_phone.png`): there is no
+  eye to read, MediaPipe guesses one, and Real-ESRGAN paints glints and
+  moves that guess - which is where its extra vetoes (93 -> 134) and the
+  recall drop on that clip come from.
+- R1 122231 awareness is identical with both (P1 aware 9.1 s early, P2
+  +32.7 s late).
+- Cost per head crop on an RTX PRO 6000: SwinIR ~130 ms (R1 replay 48.6 ->
+  27.5 fps), Real-ESRGAN ~24 ms.
+
+**Decision**: kept as an option, off by default, offline only
+(`--head-upscaler <.pth>` on `scripts/test_tracking_head_pose_and_gaze_on_video.py`;
+not a `gaze_node` parameter). The information isn't in the frame; the
+levers that add real pixels on the eyes are the camera stream (the R1's
+recordings are 1280x720 at ~10 fps through a 146° lens, ~9 px/deg at the
+centre), a narrower lens, a calibrated lens model, and a higher frame rate
+for the fixation window. A purpose-built low-resolution gaze model
+(HAZE-Net, DHECA-SuperGaze) instead of MobileGaze is the other untested
+route. The full-chain script now also exports `gaze_gate_reason`,
+`eye_width_px` (original pixels) and `raw_iris_yaw_deg` per row for this
+kind of diagnosis (`GazeTrackResult.eye_width_px` / `.raw_iris_yaw_deg`).
+
 ## Parameters (`GazePipeline.__init__` / `gaze_node`)
 
 | param | default | meaning |
@@ -843,6 +979,7 @@ whose call changed):
 | `theta_contact_deg` | 12.0 | `direct_contact`'s strict, distance-independent angle allowance |
 | `peripheral_buffer_deg` | 5.0 | degrees of slack added to the robot's own cone for `sees_robot` |
 | `head_only_extra_deg` | 35.0 | extra `sees_robot` slack when the fused source this frame is head-only, not iris - design doc's 15.0, lowered to 10.0 by eye, then raised to 35.0 against labeled footage (~48 degrees total, the eye-rotation limit), see "Empirical validation" |
+| `head_only_max_below_deg` | 30.0 | a head-only frame looking more than this below the robot (phone, table, hands) never counts as `sees_robot`; iris frames aren't limited - see "Empirical validation: R1 footage" |
 | `shoulder_width_prior_m` | 0.40 | distance-estimator fallback tier 2: assumed real shoulder width |
 | `person_height_prior_m` | 1.70 | distance-estimator fallback tier 3 (last resort): assumed real person height |
 | `iris_veto_max_offset` | 0.12 | on any frame with face landmarks, an iris more than this many eye widths from where it'd sit looking at the camera vetoes `sees_robot`/`direct_contact`; >= 1.0 disables - see "Iris-position veto" |
@@ -933,6 +1070,21 @@ and `camera_pitch_deg` is static, so tests should keep the head level.
   unit, where the true offset would vary with the gimbal's own angle - not
   supported, since there's no real robot/tf tree to test against yet, only
   recorded phone video.
+- **Eyes-down-at-a-phone with the face toward the robot is still "looking"**
+  on head-only frames, and the iris veto rejects some real looks on the R1
+  (see "Empirical validation: R1 footage"). Both need eye information the
+  R1 clip doesn't give at 4-5 m on an uncalibrated wide lens.
+- **Eye-stage input on far faces is the limit, not the eye-size gate.**
+  Upscaling the head crop didn't make MobileGaze steady enough to fixate
+  (see "Head-crop upscaling"); unexplored: a higher-resolution/narrower
+  camera stream, a low-resolution gaze model, smoothing MobileGaze's yaw
+  over a few frames before the fixation check, and an EAR threshold for
+  ~10 px eyes (false blinks).
+- **R1 distances are about twice too long** (found from trajectory,
+  2026-12-14, `docs/context/trajectory.md` "Real footage"): people seated
+  ~2 m away measure 4.6 m on the 70° pinhole fallback, ~2.3 m on a 146°
+  fisheye guess. `distance_m` and so the robot cone are off by the same
+  factor until the R1 camera is calibrated.
 - **Camera model not yet run against a real calibrated camera.** The
   camera_info / fisheye path (AW-11, "Camera model" above) is tested on
   synthetic lenses and a live CameraInfo publisher only; no deployment

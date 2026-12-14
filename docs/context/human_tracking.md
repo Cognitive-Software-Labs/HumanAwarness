@@ -656,6 +656,66 @@ never left frame.
   speedup (e.g. 8.3fps -> 43.1fps on a 5-person clip) - confirms the path
   is both correct and worth using once a GPU is available in deployment.
 
+## Camera-motion compensation from odometry (G5, 2026-12-14)
+
+The camera moves with the robot (design doc: "camera-motion compensation is
+mandatory"). When the robot turns or its head pans/tilts, the whole image
+slides, a track's Kalman prediction lands where the person no longer is,
+IoU matching fails, and the person is lost or gets a new ID - losing all
+accumulated awareness.
+
+- **How**: `human_tracking_node` looks up the camera's orientation in
+  `world_frame` (default `odom`) via tf at each image's stamp. The
+  rotation since the last frame tf could answer, `R_now^T R_prev`, is
+  passed to `Tracker.update(camera_motion=...)` as a
+  `camera_motion.PixelWarp`. Before predicting, every track's Kalman box
+  (and `last_bbox`, which feeds the ReID spatial gate) is moved: its
+  centre to where the rotation sends it, its size by how the edge
+  midpoints spread. Velocity and covariance are left as they are.
+- **Rotation only**, as in the design doc (H = K R K^-1). A pure rotation
+  moves image points independent of depth, so it is exactly compensable;
+  translation (driving forward) shifts near people more than far ones,
+  needs depth, and is left to the Kalman filter as ordinary motion.
+- **Through the camera model**, not H: pixel -> ray (`CameraIntrinsics.rays`)
+  -> rotate -> pixel (new `CameraIntrinsics.project`, its exact inverse for
+  pinhole, plumb_bob and fisheye), with the same `camera_info` /
+  `camera_hfov_deg` source head pose, gaze and trajectory use. A
+  homography is wrong on the R1's 146 deg lens.
+- **Full camera rotation from tf**, not only odometry yaw: it covers a
+  turning base and a panning/tilting head alike, on any robot whose tf
+  tree connects the camera to `world_frame`. Odometry reaches it through
+  tf, like everywhere else in the pipeline.
+- **Without tf** (lookup fails) it warns once and tracks without
+  compensation; `cmc_source: none` or `world_frame:=none` turns it off (the
+  bringup sets `none` for a webcam). After 10 failed lookups in a row it
+  stops waiting `tf_timeout_s` per frame until one succeeds again, so a
+  robot without tf isn't slowed down. Rotations under 0.05 deg are skipped
+  without moving the reference orientation, so a slow turn adds up and is
+  applied once it matters.
+- Parameters (`config/human_tracking.yaml`): `cmc_source` (`odom` | `none`),
+  `world_frame` (launch argument, default `odom`), `camera_frame` (`""` =
+  the image's frame_id), `tf_timeout_s` 0.05, `camera_hfov_deg` 70
+  (fallback until a camera_info arrives); the node also declares
+  `camera_info_topic` / `camera_info_file` / `image_is_rectified` like the
+  other camera-model users.
+- **Verified**: unit tests (`test/test_camera_motion.py`) - a static
+  point follows the rotation exactly on pinhole and fisheye; a box keeps
+  its size near the centre and is dropped once rotated behind the camera;
+  a person standing still while the robot turns 60 deg/s at 10 fps (box
+  jumps ~100 px/frame, more than its 80 px width) keeps one ACTIVE ID the
+  whole turn with compensation, and without it the track is lost and no
+  new one ever confirms. Over ROS (node + tf, synthetic turn, 4 m away):
+  with compensation the person stayed ACTIVE on all 37 frames; without, the
+  track dropped out for 6 frames mid-turn (recovered by appearance on a
+  synthetic image afterwards). Re-checked after the fixes, frame by frame:
+  without compensation LOST_KALMAN on 6 of the 7 turn frames, with it
+  ACTIVE on all. A `world_frame` tf never publishes warns once and runs at
+  full rate. `world_frame:=none` / `odom` launch both log the right mode.
+- **Not done**: not run on the R1's tf tree (whether the camera frame in
+  the image header is connected to `odom`, and the head joints are in tf);
+  tf at the image stamp must not lag, or the warp is a frame late; the
+  standalone video scripts have no odometry and don't use it.
+
 ## Not done yet
 
 - **Orientation fusion is only synthetically validated so far** - no real

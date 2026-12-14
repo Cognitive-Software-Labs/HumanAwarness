@@ -66,6 +66,8 @@ class GazeTrackResult:
     geometric: GeometricGazeResult | None = None  # phase-2 decision; None if no reference pixel was available at all
     iris_offset: float | None = None  # eye widths between the iris and where it'd sit looking at the camera; None without face landmarks
     eyes_averted: bool = False  # head-only frame with iris_offset over the veto limit; geometric sees_robot/direct_contact forced False
+    eye_width_px: float | None = None  # widest eye in the head crop, px (MediaPipe landmarks); None without landmarks - diagnostic
+    raw_iris_yaw_deg: float | None = None  # MobileGaze yaw this frame, before fixation/smoothing; None if it didn't run - diagnostic
 
 
 class GazePipeline:
@@ -91,6 +93,7 @@ class GazePipeline:
         theta_contact_deg: float = 12.0,
         peripheral_buffer_deg: float = 5.0,
         head_only_extra_deg: float = 35.0,
+        head_only_max_below_deg: float = 30.0,
         shoulder_width_prior_m: float = 0.40,
         person_height_prior_m: float = 1.70,
         camera_offset_right_m: float = 0.0,
@@ -98,6 +101,7 @@ class GazePipeline:
         camera_offset_forward_m: float = 0.0,
         iris_veto_max_offset: float = 0.12,
         iris_shift_per_yaw_deg: float = 0.0027,
+        head_upscaler=None,
     ):
         """`camera_height_m`/`camera_pitch_deg` are placeholders, not a
         real calibration - this project has only ever run against recorded
@@ -107,10 +111,19 @@ class GazePipeline:
         values. `camera_offset_*` default to zero - the robot's center
         exactly at the camera - see `camera_model.CameraRobotOffset` and
         `config/robot_rig.yaml` for how to set these for a camera that
-        isn't mounted at the robot's own center."""
+        isn't mounted at the robot's own center.
+
+        `head_upscaler` (optional, e.g. `upscaler.CropUpscaler`): a callable
+        with a `.scale` that super-resolves the head crop before MediaPipe
+        and MobileGaze see it. `min_eye_px` stays in original pixels."""
         self.estimator = GazeEstimator(weights_path=gaze_weights_path, device=device)
+        self.head_upscaler = head_upscaler
+        self._crop_scale = int(head_upscaler.scale) if head_upscaler is not None else 1
         self.gate = MediaPipeGate(
-            model_path=mediapipe_model_path, min_eye_px=min_eye_px, ear_min=ear_min, blur_min=blur_min
+            model_path=mediapipe_model_path,
+            min_eye_px=min_eye_px * self._crop_scale,
+            ear_min=ear_min,
+            blur_min=blur_min,
         )
         self.mp_min_head_px = mp_min_head_px
         self.max_yaw_gaze_deg = max_yaw_gaze_deg
@@ -126,6 +139,7 @@ class GazePipeline:
         self.theta_contact_deg = theta_contact_deg
         self.peripheral_buffer_deg = peripheral_buffer_deg
         self.head_only_extra_deg = head_only_extra_deg
+        self.head_only_max_below_deg = head_only_max_below_deg
         self.shoulder_width_prior_m = shoulder_width_prior_m
         self.person_height_prior_m = person_height_prior_m
         self.iris_veto_max_offset = iris_veto_max_offset
@@ -248,6 +262,7 @@ class GazePipeline:
             theta_contact_deg=self.theta_contact_deg,
             peripheral_buffer_deg=self.peripheral_buffer_deg,
             head_only_extra_deg=self.head_only_extra_deg,
+            head_only_max_below_deg=self.head_only_max_below_deg,
         )
 
     def _apply_iris_veto(
@@ -326,20 +341,29 @@ class GazePipeline:
                 geometric=geometric(fused),
             )
 
-        gate_result = self.gate.process(head_crop)
+        scale = self._crop_scale
+        gate_crop = self.head_upscaler(head_crop) if self.head_upscaler is not None else head_crop
+        gate_result = self.gate.process(gate_crop)
+        eye_width_px = gate_result.eye_width_px / scale if gate_result.eye_width_px > 0.0 else None
         if not gate_result.passed:
             fixation_tracker.update(None, timestamp_s)
             fused = head_only()
             return self._apply_iris_veto(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, gate_result.reason,
-                    geometric=geometric(fused),
+                    geometric=geometric(fused), eye_width_px=eye_width_px,
                 ),
                 gate_result.iris_horiz_pos, head_yaw_deg,
             )
 
-        face_bbox_frame = crop_relative_to_frame_xyxy(gate_result.face_bbox_xyxy, head_crop_bbox)
-        face_crop = extract_face_crop(frame, face_bbox_frame)
+        face_bbox_crop = tuple(v / scale for v in gate_result.face_bbox_xyxy)
+        face_bbox_frame = crop_relative_to_frame_xyxy(face_bbox_crop, head_crop_bbox)
+        # Upscaled: MobileGaze gets the face from the super-resolved crop.
+        face_crop = (
+            extract_face_crop(gate_crop, gate_result.face_bbox_xyxy)
+            if self.head_upscaler is not None
+            else extract_face_crop(frame, face_bbox_frame)
+        )
         gaze_result = self.estimator.estimate([face_crop])[0]
         if gaze_result is None:
             fixation_tracker.update(None, timestamp_s)
@@ -347,7 +371,7 @@ class GazePipeline:
             return self._apply_iris_veto(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, "empty face crop",
-                    geometric=geometric(fused),
+                    geometric=geometric(fused), eye_width_px=eye_width_px,
                 ),
                 gate_result.iris_horiz_pos, head_yaw_deg,
             )
@@ -391,6 +415,8 @@ class GazePipeline:
                 filtered_iris_yaw_deg if filtered_iris_yaw_deg is not None else 0.0,
                 face_bbox_frame,
                 geometric=geometric(fused),
+                eye_width_px=eye_width_px,
+                raw_iris_yaw_deg=iris_yaw_deg,
             ),
             gate_result.iris_horiz_pos, head_yaw_deg,
         )

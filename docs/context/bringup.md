@@ -3,9 +3,9 @@
 ## What it is
 
 `human_awareness_bringup` is a launch-only package. Its
-`full_pipeline.launch.py` starts all six stages with one command instead of
-one terminal per stage: detection, tracking, head pose, gaze, awareness and
-visualization. Two extras are optional: a webcam publisher and an
+`full_pipeline.launch.py` starts all seven stages with one command instead
+of one terminal per stage: detection, tracking, head pose, gaze, trajectory,
+awareness and visualization. Two extras are optional: a webcam publisher and an
 `rqt_image_view` window on the annotated view.
 
 ```bash
@@ -16,11 +16,13 @@ ros2 launch human_awareness_bringup full_pipeline.launch.py viewer:=true
 
 | arg | default | what it does |
 |---|---|---|
-| `image_topic` | `/camera/image_raw` | camera topic the pipeline reads; remapped for all six stages at once |
+| `image_topic` | `/camera/image_raw` | camera topic the pipeline reads; remapped for all stages at once |
 | `viewer` | `false` | open `rqt_image_view` on `/human_visualization/debug_image` (needs a display) |
 | `webcam` | `false` | start `image_tools cam2image` publishing on `image_topic` |
 | `webcam_device` | `0` | webcam index for `cam2image` |
-| `robot_rig_file` | `human_gaze`'s `robot_rig.yaml` | camera/robot calibration, forwarded to the gaze stage |
+| `robot_rig_file` | `human_gaze`'s `robot_rig.yaml` | camera/robot calibration, forwarded to the gaze and trajectory stages |
+| `world_frame` | `auto` | frame for people's positions via tf (`odom`, `map`, ...), and for tracking's camera-motion compensation; `none` = static rig, no compensation. `auto` = `odom`, or `none` with `webcam:=true` (`docs/context/trajectory.md`, `docs/context/human_tracking.md`) |
+| `ground_frame` | `base_footprint` | tf frame whose z = 0 is the floor, for the camera's height and tilt |
 | `record` | `false` | also start `run_recorder_node`, saving the run for debugging (`docs/context/run_recorder.md`) |
 | `runs_dir` | `~/human_awareness_runs` | where `record:=true` saves runs |
 | `run_name` | `""` | the run's folder name (default: start time) |

@@ -156,7 +156,7 @@ def gzip_file(path: Path) -> Path:
 
 
 def _folder_bytes(run_dir: Path) -> int:
-    return sum(p.stat().st_size for p in run_dir.iterdir() if p.is_file())
+    return sum(p.stat().st_size for p in run_dir.rglob("*") if p.is_file())
 
 
 def compress_run(run_dir: Path, crf: int = 23, threads: int = 2, low_priority: bool = True,

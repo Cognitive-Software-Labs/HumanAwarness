@@ -24,6 +24,7 @@ with real message-passing overhead.
 import message_filters
 import rclpy
 from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 
@@ -70,6 +71,7 @@ class GazeNode(Node):
         self.declare_parameter("theta_contact_deg", 12.0)
         self.declare_parameter("peripheral_buffer_deg", 5.0)
         self.declare_parameter("head_only_extra_deg", 35.0)
+        self.declare_parameter("head_only_max_below_deg", 30.0)
         self.declare_parameter("shoulder_width_prior_m", 0.40)
         self.declare_parameter("person_height_prior_m", 1.70)
         self.declare_parameter("camera_offset_right_m", 0.0)
@@ -111,6 +113,7 @@ class GazeNode(Node):
             theta_contact_deg=self.get_parameter("theta_contact_deg").value,
             peripheral_buffer_deg=self.get_parameter("peripheral_buffer_deg").value,
             head_only_extra_deg=self.get_parameter("head_only_extra_deg").value,
+            head_only_max_below_deg=self.get_parameter("head_only_max_below_deg").value,
             shoulder_width_prior_m=self.get_parameter("shoulder_width_prior_m").value,
             person_height_prior_m=self.get_parameter("person_height_prior_m").value,
             camera_offset_right_m=self.get_parameter("camera_offset_right_m").value,
@@ -152,6 +155,8 @@ class GazeNode(Node):
 
         out = PersonDetectionArray()
         out.header = image_msg.header
+        out.image_width = image_msg.width
+        out.image_height = image_msg.height
         active_track_ids = set()
 
         for det in detections_msg.detections:
@@ -218,11 +223,11 @@ def main(args=None):
     node = GazeNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from ros2 launch
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # the SIGINT handler may already have shut the context down
 
 
 if __name__ == "__main__":

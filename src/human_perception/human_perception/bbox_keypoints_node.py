@@ -11,6 +11,7 @@ os.environ.setdefault("YOLO_OFFLINE", "1")
 import cv2  # noqa: E402
 import rclpy  # noqa: E402
 from cv_bridge import CvBridge  # noqa: E402
+from rclpy.executors import ExternalShutdownException  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from sensor_msgs.msg import Image  # noqa: E402
 from ultralytics import YOLO  # noqa: E402
@@ -92,6 +93,8 @@ class BboxKeypointsNode(Node):
 
         detection_array = PersonDetectionArray()
         detection_array.header = msg.header
+        detection_array.image_width = msg.width
+        detection_array.image_height = msg.height
 
         boxes = result.boxes
         keypoints = result.keypoints
@@ -142,11 +145,11 @@ def main(args=None):
     node = BboxKeypointsNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from ros2 launch
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # the SIGINT handler may already have shut the context down
 
 
 if __name__ == "__main__":

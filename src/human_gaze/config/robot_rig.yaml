@@ -28,7 +28,7 @@
 # camera_hfov_deg at 70 and make sure the R1's camera_info is published and
 # calibrated (an all-zero K is ignored). See docs/context/gaze.md.
 
-gaze_node:
+/**:  # gaze_node, and trajectory_node for camera_height_m / camera_pitch_deg (static rig only)
   ros__parameters:
     # How high off the ground the CAMERA itself is mounted, in meters.
     # Used only for the ground-plane distance estimate (from a visible

@@ -1,6 +1,6 @@
 awareness_node:
   ros__parameters:
-    gazes_topic: human_gaze/gazes
+    gazes_topic: human_trajectory/people  # human_gaze/gazes with positions added (human_trajectory)
     awareness_topic: human_awareness/awareness
     # Forgetting, from memory research (docs/context/awareness.md "Forgetting timescale"):
     # a just-seen object is held without loss for ~4 s (Zhang & Luck 2009), and an

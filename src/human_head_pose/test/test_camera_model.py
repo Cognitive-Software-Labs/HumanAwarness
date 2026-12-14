@@ -186,3 +186,21 @@ def test_fisheye_corner_past_90_deg_keeps_its_ray():
     assert angle_between_deg(ray, OPTICAL_AXIS) == pytest.approx(math.degrees(theta), abs=1e-6)
     assert ray[0] > 0 and ray[1] > 0 and ray[2] < 0
     assert all(math.isnan(c) for c in model.normalized(W, H))
+
+
+@pytest.mark.parametrize(
+    "intr",
+    [
+        intrinsics_from_hfov(1280, 720, 70.0),
+        CameraIntrinsics(500.0, 500.0, 640.0, 360.0, STANDARD, (-0.2, 0.05, 0.001, -0.001, 0.0), width=1280, height=720),
+        CameraIntrinsics(400.0, 400.0, 640.0, 360.0, EQUIDISTANT, (0.05, -0.01, 0.002, 0.0), width=1280, height=720),
+    ],
+    ids=["pinhole", "plumb_bob", "equidistant"],
+)
+def test_project_inverts_rays(intr):
+    pixels = np.array([[10.0, 20.0], [640.0, 360.0], [1200.0, 700.0], [100.0, 650.0]])
+    assert intr.project(intr.rays(pixels)) == pytest.approx(pixels, abs=1e-6)
+
+
+def test_project_behind_the_camera_is_nan():
+    assert np.isnan(intrinsics_from_hfov(1280, 720, 70.0).project([[0.0, 0.0, -1.0]])).all()

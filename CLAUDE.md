@@ -39,9 +39,9 @@ workspace under `src/`.
   YOLO26-pose (`human_perception` node, `human_awareness_msgs` interfaces).
   See `docs/context/bbox_keypoints.md`.
 - **human tracking / ReID** — persistent identity across occlusion
-  (Kalman motion + OSNet appearance matching), wired into a ROS2 node
-  (`human_tracking` package, `human_tracking_node`). See
-  `docs/context/human_tracking.md`.
+  (Kalman motion + OSNet appearance matching, camera rotation from tf
+  compensated), wired into a ROS2 node (`human_tracking` package,
+  `human_tracking_node`). See `docs/context/human_tracking.md`.
 - **head pose relative to the robot** — per-tracked-person head
   orientation via 6DRepNet360 (ray-relative), turned into a true 3D
   "facing the camera" angle (`human_head_pose` package,
@@ -56,6 +56,13 @@ workspace under `src/`.
   full gaze/iris predictions), scored against exported predictions
   (`scripts/label_review_tool.py`, `scripts/score_predictions.py`). See
   `docs/context/labeling_tool.md`.
+- **geometry + trajectory** — each tracked person's floor position in a
+  world frame (`odom` via tf, or a static rig), Kalman-filtered per
+  track_id with along-ray uncertainty, velocity/heading over a 2 s window,
+  implausible jumps rejected, collision course vs. the robot's planned
+  path (requirements G1-G4; `human_trajectory` package, `trajectory_node`,
+  between gaze and awareness). See `docs/context/trajectory.md`. G5
+  (camera-motion compensation from tf) is in tracking.
 - **awareness over time** — first piece of stage D: a per-track_id value +
   confidence for "knows the robot is there", rising while `sees_robot`
   holds and fading over `tau_awareness_s` (`human_awareness` package,
@@ -70,14 +77,15 @@ workspace under `src/`.
 Template for new entries:
 - **<part name>** — one-line description. See `docs/context/<part>.md`.
 -->
-- **bringup (whole pipeline in one launch)** — starts all six stages plus
+- **bringup (whole pipeline in one launch)** — starts all seven stages plus
   an optional webcam and `rqt_image_view` window, with one `image_topic`
   remap for every stage (`human_awareness_bringup` package,
   `full_pipeline.launch.py`). See `docs/context/bringup.md`.
 - **run recorder (debug logs from live runs)** — `record:=true` saves each
   live run to its own folder (processed frames, annotated video, per-person
   predictions in the review tool's format, /rosout, node params, git
-  commit) plus problem markers dropped live with `ros2 run
-  human_run_recorder mark`; earlier runs are compressed (H.264, gzip),
+  commit), a rosbag of tf/odom/plan/camera_info and every stage's output
+  (for replaying trajectory and awareness), plus problem markers dropped
+  live with `ros2 run human_run_recorder mark`; earlier runs are compressed (H.264, gzip),
   never deleted, when a new one starts (`human_run_recorder` package,
   `run_recorder_node`). See `docs/context/run_recorder.md`.

@@ -18,6 +18,10 @@ def det(**overrides):
         iris_valid=True, iris_fixating=True, iris_yaw_deg=4.0, iris_offset=0.2, eyes_averted=True,
         distance_m=1.2, distance_method="shoulder_width", theta_to_robot_deg=25.0,
         sees_robot=False, direct_contact=False, awareness_value=0.8, awareness_confidence=0.6,
+position_valid=True, position_x=1.5, position_y=-0.25, position_std_m=0.1, position_method="ground_plane",
+velocity_valid=True, velocity_x=0.0, velocity_y=0.5, heading_valid=True, heading_deg=90.0, velocity_std_mps=0.05,
+        collision_valid=False, on_collision_course=False, in_robot_path=False, min_separation_m=0.0,
+        time_to_min_separation_s=0.0,
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -37,12 +41,33 @@ def test_row_has_the_export_fields_the_review_tools_read():
 
 def test_row_uses_none_where_nothing_was_measured():
     row = detection_to_row(
-        det(head_pose_valid=False, iris_offset=-1.0, iris_fixating=False, distance_method="", gaze_source=""),
+        det(head_pose_valid=False, iris_offset=-1.0, iris_fixating=False, distance_method="", gaze_source="",
+            position_valid=False, position_method="", velocity_valid=False, heading_valid=False),
         0, 0.0, 0, 45.0,
     )
     assert row["head_yaw_deg"] is None and row["iris_offset"] is None and row["iris_yaw_deg"] is None
     assert row["distance_m"] is None and row["theta_to_robot_deg"] is None and row["gaze_source"] is None
     assert debug_lines(row) == []
+    assert row["position_xy"] is None and row["velocity_xy"] is None and row["heading_deg"] is None
+
+
+def test_position_line_without_head_pose():
+    row = detection_to_row(det(head_pose_valid=False), 0, 0.0, 0, 45.0)
+    assert row["position_xy"] == [1.5, -0.25] and row["velocity_xy"] == [0.0, 0.5] and row["heading_deg"] == 90.0
+    assert debug_lines(row) == ["pos 1.50,-0.25 ground_plane v 0.50m/s hdg 90"]
+
+
+def test_collision_line_and_fields():
+    row = detection_to_row(
+        det(head_pose_valid=False, collision_valid=True, on_collision_course=True, in_robot_path=True,
+            min_separation_m=0.42, time_to_min_separation_s=3.25),
+        0, 0.0, 0, 45.0,
+    )
+    assert row["on_collision_course"] is True and row["in_robot_path"] is True
+    assert row["min_separation_m"] == pytest.approx(0.42) and row["time_to_min_separation_s"] == pytest.approx(3.2)
+    assert debug_lines(row)[-1] == "ON COURSE in path min 0.4m @3.2s"
+    unknown = detection_to_row(det(head_pose_valid=False), 0, 0.0, 0, 45.0)
+    assert unknown["on_collision_course"] is None and len(debug_lines(unknown)) == 1
 
 
 def test_lost_gallery_is_not_written():

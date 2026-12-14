@@ -360,8 +360,11 @@ validation" numbers below were measured with the old 8 s / no-delay values.
 
 `awareness_node` (`ros2 launch human_awareness human_awareness.launch.py`):
 
-- subscribes `gazes_topic` (default `human_gaze/gazes`,
-  `human_awareness_msgs/PersonDetectionArray`) from `gaze_node`;
+- subscribes `gazes_topic` (default `human_trajectory/people`,
+  `human_awareness_msgs/PersonDetectionArray`): `gaze_node`'s output with
+  positions added by `trajectory_node` (`docs/context/trajectory.md`).
+  Awareness doesn't use those fields yet; set `gazes_topic:=human_gaze/gazes`
+  to run without the trajectory stage;
 - publishes `awareness_topic` (default `human_awareness/awareness`), the
   same message with, for every detection with `track_id >= 0`:
   - `awareness_value` (float32, 0..1): rises while the person sees the

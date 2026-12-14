@@ -29,12 +29,13 @@ Code: `src/human_run_recorder/human_run_recorder/`:
 | file | what's in it |
 |---|---|
 | `camera.mkv` | the camera frames the pipeline produced output for, in order. Frame N is `"frame": N` in `predictions.jsonl` |
-| `annotated.mkv` | the same frames with the normal overlay plus, under each box: head yaw/pitch and gaze source; theta to the robot, distance and its method; iris offset, `AVERTED`, and why the iris path did or didn't run |
-| `predictions.jsonl` | one row per person per frame: the video script's `--export-jsonl` fields plus `stamp_ns`, `gaze_gate_reason`, `iris_offset`, `eyes_averted`, `iris_valid`, `iris_yaw_deg`, `theta_to_robot_deg`, `distance_method`, `awareness_value`/`_confidence` |
+| `annotated.mkv` | the same frames with the normal overlay plus, under each box: head yaw/pitch and gaze source; theta to the robot, distance and its method; iris offset, `AVERTED`, and why the iris path did or didn't run; floor position, its tier, speed and heading (shown even without a head pose) |
+| `predictions.jsonl` | one row per person per frame: the video script's `--export-jsonl` fields plus `stamp_ns`, `gaze_gate_reason`, `iris_offset`, `eyes_averted`, `iris_valid`, `iris_yaw_deg`, `theta_to_robot_deg`, `distance_method`, `awareness_value`/`_confidence`, `position_xy`, `position_std_m`, `position_method`, `velocity_xy`, `velocity_std_mps`, `heading_deg`, `on_collision_course`, `in_robot_path`, `min_separation_m`, `time_to_min_separation_s` (None when not measured) |
 | `markers.jsonl` | problem markers: `frame`, `stamp_ns`, wall time, note |
 | `rosout.log` | every node's log lines (INFO and up), each with the frame count at the time |
 | `params.yaml` | every running node's parameters, read `params_dump_delay_s` (5 s) after start, in the config files' own format |
-| `meta.json` | topics, git commit/branch/uncommitted-file count, start/end time, frames, markers, fps; after compression, a `compressed` entry |
+| `bag/` | a rosbag (MCAP, zstd-compressed while writing): tf, `/tf_static`, odometry, `/plan`, camera_info and every stage's `PersonDetectionArray` output - no images. For replaying the stages that don't need the image (see "Replaying a run") |
+| `meta.json` | topics, git commit/branch/uncommitted-file count, start/end time, frames, markers, fps; the bag's topics (`bag_topics`), the wanted ones that never got a publisher (`bag_topics_never_published`) and its message count; after compression, a `compressed` entry |
 | `.recording` | the recorder's pid while it writes the folder (removed on close) |
 
 ## Using a run afterwards
@@ -60,6 +61,48 @@ Code: `src/human_run_recorder/human_run_recorder/`:
   with the changed flags (and the R1 rig flags, see README; the script
   doesn't read `robot_rig.yaml`).
 
+## Replaying a run (the rosbag)
+
+`camera.mkv` alone can't be put back through trajectory: that stage needs
+tf (camera -> floor -> world), the robot's motion and its plan, none of
+which are in the video. `bag/` has them, plus each stage's output, so a
+run can be replayed through any stage downstream of the image models -
+trajectory and awareness - with changed code or parameters, and compared
+with what happened live.
+
+- **What's recorded** (`bag_topics`): `/tf`, `/tf_static`, `odom`,
+  `/plan`, the camera_info next to `image_topic` (or `camera_info_topic`,
+  which the bringup's `camera_info_topic:=` sets), and the outputs of
+  perception, tracking, head pose, gaze, trajectory and awareness, plus the
+  markers. No images: they're in `camera.mkv`, and raw images would be
+  ~1 GB a minute.
+- **Topics are picked up as they appear** (checked every
+  `bag_discovery_period_s`, 1 s), since a planner or a stage may start
+  after the recorder; so up to a second at the start of a topic can be
+  missing. Each topic is subscribed with QoS that matches all of its
+  publishers, and that QoS is stored in the bag so `ros2 bag play`
+  republishes the same way (`/tf_static` latched again).
+- **Cheap**: messages are written as received bytes, never deserialized;
+  zstd per chunk. A 10 s synthetic run with tf at 15 Hz and two people:
+  70 KB.
+
+Replay trajectory with changed parameters, publishing on its own topic so
+it can be compared with the recorded output:
+
+```bash
+ros2 run human_trajectory trajectory_node --ros-args \
+    --params-file src/human_trajectory/config/human_trajectory.yaml \
+    -p world_frame:=odom -r human_trajectory/people:=replay/people
+ros2 bag play ~/human_awareness_runs/<run>/bag \
+    --topics /human_gaze/gazes /tf /tf_static /odom /plan
+```
+
+Play only the trajectory node's inputs, never the recorded
+`/human_trajectory/people` into a live awareness node, or the two would
+mix. To replay awareness, play `/human_trajectory/people` (or the replayed
+`replay/people` remapped to it) into `awareness_node`. Everything up to
+gaze needs the images: use the video script on `camera.mkv` for those.
+
 ## Compressing old runs
 
 Nothing is ever deleted. When a new run starts, `run_recorder_node` shrinks
@@ -71,6 +114,7 @@ on by default):
 | `camera.mkv`, `annotated.mkv` | H.264, CRF 23, same file name | 9.7 MB -> 3.7 MB (2.6x) |
 | `predictions.jsonl` | `predictions.jsonl.gz` | 1.18 MB -> 0.16 MB (7.5x) |
 | `rosout.log` | `rosout.log.gz` (read with `zless`) | |
+| `bag/` | unchanged (already zstd-compressed while recording) | |
 | markers, meta, params, labels | unchanged (tiny) | |
 
 To compress the last run too (it otherwise waits for the next run to
@@ -184,6 +228,10 @@ Decisions:
 | `compress_previous_runs` | true | at start, shrink earlier finished runs in the background |
 | `compress_crf` | 23 | H.264 quality for that (lower = better, bigger) |
 | `compress_threads` | 2 | ffmpeg threads, at lowest CPU priority |
+| `record_bag` | true | also write `bag/` |
+| `bag_topics` | tf, tf_static, odom, /plan, every stage's output, markers | topics for `bag/` (relative names resolved in the node's namespace); camera_info is always added |
+| `bag_discovery_period_s` | 1.0 | how often to look for wanted topics that have started publishing |
+| `camera_info_topic` | `""` | camera_info for the bag; empty = the one next to `image_topic` |
 
 ## Verified (2026-11-16)
 
@@ -219,6 +267,28 @@ Decisions:
   200% CPU, while the test chain also ran all models on CPU. The
   throughput test above shows the recorder itself isn't the limit.
 
+## Verified: rosbag (2026-12-14)
+
+- **Unit tests** (`test_bag.py`, 3): camera_info topic naming; the
+  subscription QoS accepts every publisher (best effort if any is, latched
+  only if all are, `/tf_static` always latched); a topic that starts
+  publishing after the recorder is picked up and its messages read back in
+  order, and a topic that never publishes is listed as missing.
+- **Record, then replay** (synthetic scene from the trajectory tests: tf
+  odom -> base_footprint -> camera with the robot driving, a `/plan`, two
+  people on `human_gaze/gazes`, a live `trajectory_node`, the recorder):
+  `bag/` held `/tf`, `/tf_static`, `/plan`, `/human_gaze/gazes`,
+  `/human_trajectory/people` (447 messages, 70 KB); `meta.json` listed the
+  seven wanted topics nothing published. Played back into a fresh
+  `trajectory_node` (as above): all 145 outputs came back with the same
+  stamps, positions identical to the millimetre, collision flags and
+  robot-motion source identical on 288 of 290 person-frames. The other 2
+  are the first frame, before the bag's first `/tf` (the 1 s discovery gap
+  above).
+- The first replay attempt found that `ros2 bag play` republishes
+  `/tf_static` non-latched unless the bag stores the QoS - the replayed
+  node then never got the camera frame. Hence the stored QoS.
+
 ## Not done yet
 
 - **No total size cap.** Runs are compressed, never deleted. Very roughly,
@@ -227,6 +297,9 @@ Decisions:
   `record_annotated:=false` halves the video part; `annotated.mkv` can be
   regenerated from `camera.mkv` + `predictions.jsonl`, though no command for
   that exists yet.
+- **The bag has never seen a real robot's tf/odometry/plan**: whether the
+  R1 publishes `odom`, `/plan` and a connected tf tree is still unknown.
+  `bag_topics_never_published` in `meta.json` will say.
 - **Not run on the R1 yet.** The R1's camera topic, rate and QoS are still
   unknown (see `gaze.md`, "Robot rig").
 - **The marker lands at "now", not at the start of the problem.** People

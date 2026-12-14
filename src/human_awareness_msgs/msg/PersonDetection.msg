@@ -69,6 +69,35 @@ float32 theta_to_robot_deg  # 3D angle between the person's gaze vector and the 
 bool sees_robot            # theta_to_robot_deg within the robot's cone + peripheral_buffer_deg (+ head_only_extra_deg if gaze_source is "head")
 bool direct_contact        # theta_to_robot_deg within theta_contact_deg - distance-independent, stricter
 
+# Position and motion on the floor, from human_trajectory (requirements G1-G3,
+# docs/context/trajectory.md), in PersonDetectionArray.position_frame (x, y
+# on the floor plane; with tf, the world frame such as odom, so the robot's
+# own motion is taken out). Valid only on a frame where this person was
+# measured (ACTIVE, a usable distance tier, camera pose known, not rejected
+# as implausible); otherwise all false/zero - never a guess.
+bool position_valid
+float32 position_x          # m, Kalman-filtered
+float32 position_y
+float32 position_std_m      # 1-sigma along the filter's most uncertain direction (usually the camera ray)
+string position_method      # distance tier of this frame's measurement: "ground_plane" | "shoulder_width" | "height" | ""
+bool velocity_valid         # needs traj_window_s history of at least min_velocity_window_s
+float32 velocity_x          # m/s, least-squares slope of the filtered positions over traj_window_s
+float32 velocity_y
+float32 speed_mps
+bool heading_valid          # velocity_valid and speed_mps >= heading_min_speed_mps (a standing person has no heading)
+float32 heading_deg         # direction of motion in position_frame, counter-clockwise from +x, -180..180
+float32 velocity_std_mps    # 1-sigma of each velocity component (fit over traj_window_s); heading_valid = speed clears it
+
+# Collision course with the robot (G4, human_trajectory): this person's
+# motion against the robot's planned path (or its own motion without one,
+# see PersonDetectionArray.robot_motion_source) over collision_horizon_s.
+# Valid only on frames with both a position and a velocity; otherwise unknown.
+bool collision_valid
+bool on_collision_course          # predicted to come within the collision clearance within the horizon
+bool in_robot_path                # inside the planned path's corridor ahead of the robot now (needs a path)
+float32 min_separation_m          # smallest predicted person-robot distance within the horizon
+float32 time_to_min_separation_s  # when that happens, seconds from this message's stamp
+
 # Awareness, from human_awareness ("knows the robot is there"): per-track_id
 # state accumulated over time from sees_robot above, not a property of this
 # frame alone - see docs/context/awareness.md. Filled in for ACTIVE and LOST_*

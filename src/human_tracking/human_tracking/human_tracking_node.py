@@ -15,10 +15,16 @@ for why NEW/FORGOTTEN are never published).
 import message_filters
 import rclpy
 from cv_bridge import CvBridge
+from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import Image
+from tf2_ros import Buffer, TransformException, TransformListener
 
 from human_awareness_msgs.msg import Keypoint2D, PersonDetection, PersonDetectionArray
+from human_head_pose.camera_info_source import CameraModelSource
+from human_tracking.camera_motion import PixelWarp, rotation_angle_deg, rotation_delta, rotation_from_quaternion
 from human_tracking.reid_embedder import ReIDEmbedder
 from human_tracking.track import EDGE_SIDES_OFF, torso_crop_bbox, touches_image_edge
 from human_tracking.tracker import Detection, Tracker
@@ -89,6 +95,12 @@ class HumanTrackingNode(Node):
         self.declare_parameter("edge_embedding_sides", EDGE_SIDES_OFF)
         self.declare_parameter("edge_embedding_margin_px", 2.0)
         self.declare_parameter("edge_defers_reconcile_window", True)
+        # Camera-motion compensation (G5): camera rotation between frames from tf.
+        self.declare_parameter("cmc_source", "odom")  # odom (tf) | none
+        self.declare_parameter("world_frame", "odom")  # "" / none = CMC off
+        self.declare_parameter("camera_frame", "")  # "" = the image's header.frame_id
+        self.declare_parameter("tf_timeout_s", 0.05)
+        self.declare_parameter("camera_hfov_deg", 70.0)  # pinhole fallback until a camera_info arrives
 
         image_topic = self.get_parameter("image_topic").value
         detections_topic = self.get_parameter("detections_topic").value
@@ -134,6 +146,27 @@ class HumanTrackingNode(Node):
 
         self.bridge = CvBridge()
         self._last_stamp_s: float | None = None
+
+        world_frame = self.get_parameter("world_frame").value.strip()
+        cmc_on = self.get_parameter("cmc_source").value.strip().lower() == "odom" and world_frame.lower() not in (
+            "", "none", "''", '""'
+        )
+        self._cmc_world_frame = world_frame if cmc_on else ""
+        self._cmc_camera_frame = self.get_parameter("camera_frame").value
+        self._tf_timeout = Duration(seconds=self.get_parameter("tf_timeout_s").value)
+        # World-from-camera rotation the tracks' pixel coordinates refer to.
+        self._cmc_rotation = None
+        self._cmc_warned = False
+        # After 10 failed lookups in a row tf is taken to be absent: stop
+        # waiting tf_timeout_s every frame until one succeeds again.
+        self._tf_failures = 0
+        if cmc_on:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.camera_models = CameraModelSource(self, image_topic, self.get_parameter("camera_hfov_deg").value)
+            self.get_logger().info(f"Camera-motion compensation: camera rotation in '{world_frame}' via tf")
+        else:
+            self.get_logger().info("Camera-motion compensation off (cmc_source none or no world_frame)")
 
         self.tracked_pub = self.create_publisher(PersonDetectionArray, tracked_topic, 10)
 
@@ -204,7 +237,11 @@ class HumanTrackingNode(Node):
         ]
 
         published = self.tracker.update(
-            detections, frame_area=frame_area, dt_seconds=dt_seconds, frame_size=frame_size
+            detections,
+            frame_area=frame_area,
+            dt_seconds=dt_seconds,
+            frame_size=frame_size,
+            camera_motion=self._camera_motion(image_msg, frame_size),
         )
 
         merged_into: dict[int, list[int]] = {}
@@ -213,6 +250,8 @@ class HumanTrackingNode(Node):
 
         out = PersonDetectionArray()
         out.header = image_msg.header
+        out.image_width = image_msg.width
+        out.image_height = image_msg.height
         for t in published:
             detection = PersonDetection()
             detection.track_id = t.track_id
@@ -239,16 +278,50 @@ class HumanTrackingNode(Node):
         self.tracked_pub.publish(out)
 
 
+    def _camera_motion(self, image_msg: Image, frame_size: tuple[int, int]) -> PixelWarp | None:
+        """PixelWarp for the camera's rotation since the last frame whose
+        pose tf could give; None (no compensation) without tf."""
+        if not self._cmc_world_frame:
+            return None
+        camera_frame = self._cmc_camera_frame or image_msg.header.frame_id
+        timeout = self._tf_timeout if self._tf_failures < 10 else Duration()
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self._cmc_world_frame, camera_frame, Time.from_msg(image_msg.header.stamp), timeout
+            )
+            self._tf_failures = 0
+        except TransformException as e:
+            self._tf_failures += 1
+            if not self._cmc_warned:
+                self._cmc_warned = True
+                self.get_logger().warning(
+                    f"No tf '{self._cmc_world_frame}' <- '{camera_frame}' ({e}); tracking without "
+                    "camera-motion compensation until it appears"
+                )
+            return None
+        q = tf.transform.rotation
+        rotation = rotation_from_quaternion(q.x, q.y, q.z, q.w)
+        if self._cmc_rotation is None:
+            self._cmc_rotation = rotation
+            return None
+        delta = rotation_delta(self._cmc_rotation, rotation)
+        if rotation_angle_deg(delta) < 0.05:
+            # Too small to bother; keep the reference so slow turns add up.
+            return None
+        self._cmc_rotation = rotation
+        return PixelWarp(delta, self.camera_models.model_for(*frame_size))
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = HumanTrackingNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):  # Ctrl+C / SIGINT from ros2 launch
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()  # the SIGINT handler may already have shut the context down
 
 
 if __name__ == "__main__":
