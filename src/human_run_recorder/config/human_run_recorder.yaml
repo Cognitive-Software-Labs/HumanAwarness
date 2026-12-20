@@ -2,7 +2,7 @@ run_recorder_node:
   ros__parameters:
     image_topic: /camera/image_raw
     # The pipeline's final output: every per-person field, awareness included.
-    detections_topic: human_awareness/awareness
+    detections_topic: human_availability/people  # the final output; human_awareness/awareness without the availability stage
     # `ros2 run human_run_recorder mark` publishes here (std_msgs/String, the note).
     mark_topic: human_run_recorder/mark
     # Each run gets its own folder in here, named by start time (or run_name).
@@ -45,5 +45,6 @@ run_recorder_node:
       - human_gaze/gazes
       - human_trajectory/people
       - human_awareness/awareness
+      - human_availability/people
       - human_run_recorder/mark
     bag_discovery_period_s: 1.0

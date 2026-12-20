@@ -5,7 +5,7 @@ visualization_node:
     # stage alone: human_perception/detections (boxes only),
     # human_tracking/tracked_detections (+ ids), human_head_pose/head_poses
     # (+ head-only looking label), human_gaze/gazes (+ iris/phase-2 label).
-    detections_topic: human_awareness/awareness
+    detections_topic: human_availability/people  # the final output (awareness + availability); human_awareness/awareness without the availability stage
     debug_image_topic: human_visualization/debug_image
     # Camera frames kept to pair with late-arriving detections: must cover
     # the whole pipeline's delay (at 30 fps, 60 frames = 2 s).

@@ -214,7 +214,7 @@ Decisions:
 | param | default | meaning |
 |---|---|---|
 | `image_topic` | `/camera/image_raw` | camera topic (the bringup's `image_topic` remap applies) |
-| `detections_topic` | `human_awareness/awareness` | the pipeline's final output |
+| `detections_topic` | `human_availability/people` | the pipeline's final output |
 | `mark_topic` | `human_run_recorder/mark` | `std_msgs/String` markers, the note as data |
 | `runs_dir` | `~/human_awareness_runs` | one subfolder per run |
 | `run_name` | `""` | folder name; empty = start time |

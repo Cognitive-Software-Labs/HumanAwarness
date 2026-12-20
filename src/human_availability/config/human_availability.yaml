@@ -1,0 +1,87 @@
+availability_node:
+  ros__parameters:
+    input_topic: human_awareness/awareness
+    output_topic: human_availability/people
+    # --- Availability over time (AV-1, docs/context/availability.md) ---
+    tau_availability_s: 4.0  # value moves toward its target with this time constant (design doc)
+    confidence_time_s: 2.0  # confidence builds over this while the person can be judged
+    unknown_tau_s: 20.0  # can't judge (LOST, shoulders hidden): drift back to init_value, confidence fades
+    init_value: 0.5  # a new track_id starts at "don't know" (confidence 0)
+    free_value: 0.8  # target with no active factor - not 1.0 while conversation and hurry (AV-4/5) aren't detected
+    # --- How much each factor lowers availability (AV-6); target = 1 - sum, clipped ---
+    # Texting takes the eyes off the surroundings more than a call does (pedestrian
+    # studies: texting walkers look away and miss more than callers).
+    weight_phone_at_ear: 0.5
+    weight_phone_in_hand: 0.7
+    # Hands busy but eyes free: slower to step aside or gesture, still sees the robot.
+    # A cart/stroller is bulkier and steered, attention partly on it (a child): a bit more.
+    weight_carrying: 0.3
+    weight_pushing_cart: 0.4
+    # --- Phone cues (AV-2, phone.py); sizes in body units (shoulder width, or 0.77 x torso length) ---
+    min_keypoint_conf: 0.4
+    # Phone at the ear = one wrist held against the side of the head, by its own ear, on an arm
+    # with the elbow down; each check below removed a no-phone pose seen on the R1 footage
+    # (availability.md, which also has the before/after counts).
+    ear_max_dist: 0.6  # wrist this close to its own ear (1.5x that of the nose when no ear is seen)
+    wrist_above_shoulder: 0.05  # ...above the shoulder line by at least this (hand on the chin/neck is lower)
+    wrist_from_shoulder: 0.22  # ...at least this far from its own shoulder (hidden hands, seen from behind, are guessed there)
+    wrist_below_ear: 0.05  # ...and below the ear by at least this (hand on top of / behind the head is higher)
+    face_min_frac: 0.3  # ...sideways from the face centre at least this fraction of the way to the ear (not chin/mouth/glasses)
+    beyond_ear_max: 0.15  # ...and at most this far out beyond the ear (a fist raised beside the head is further)
+    head_half_width: 0.2  # face centre to ear when no ear is seen (head ~16 cm / shoulders ~40 cm)
+    min_head_half_width: 0.1  # floor for a measured half-width (head nearly side-on or seen from behind)
+    far_wrist_min_conf: 0.6  # side-on: a far-arm wrist at the face this confident = can't tell (could be the hidden ear)
+    elbow_max_above_shoulder: 0.25  # the arm's elbow at most this far above the shoulder line (a stretch raises it)
+    elbow_max_behind: 0.15  # side-on head: elbow at most this far behind the shoulders (hand at the back of the head)
+    forearm_max_tilt_deg: 50.0  # forearm pointing up within this of vertical (an arm over a shoulder is level)
+    lap_below_hip: 0.5  # "in front of the torso" reaches this far below the hips (phone in the lap)
+    side_margin: 0.25  # ...and this far beyond either shoulder
+    min_elbow_bend_deg: 45.0  # the holding arm bent at least this much in the image (hands hanging at the sides are straight)...
+    foreshortened_forearm: 0.6  # ...or its forearm shorter than this fraction of the upper arm (pointing at the camera)
+    head_down_deg: 20.0  # head pitch at most -this (ray-relative, + = up) = looking down
+    at_ear_min_s: 1.5  # phone at ear must hold this long (not a scratch or a hair fix)
+    in_hand_min_s: 1.0  # phone in hand must hold this long (not a glance down)
+    max_gap_s: 0.5  # a run survives frames without the cue up to this long
+    confirmed_min_s: 0.5  # hold needed instead when a phone box was seen at the hand during the run
+    # --- Optional object detector (objects.py): a COCO "cell phone" box at a hand only shortens
+    # the hold above; no box never vetoes. Off: no image subscription. Needs a YOLO *detect*
+    # weights file already on disk (e.g. yolo26n.pt) - never downloaded automatically.
+    object_detection: false
+    object_weights: ""
+    object_classes: ["cell phone"]
+    object_min_confidence: 0.25
+    object_imgsz: 640
+    object_device: ""  # "" = Ultralytics' choice (GPU if available)
+    object_max_dist: 0.4  # a box this many body units from a wrist counts as in that hand
+    image_topic: /camera/image_raw  # remapped by the bringup's image_topic
+    image_buffer_size: 60  # images kept for pairing by exact stamp (covers ~2 s of pipeline delay at 30 fps)
+    # --- Carrying / pushing a cart (AV-3, carry.py); body units as above ---
+    carry:
+      min_keypoint_conf: 0.4
+      side_on_max_ratio: 0.45  # shoulder width under this = side-on view (facing: pushing can't be told; turned away: carrying can't)
+      max_wrist_dy: 0.3  # both wrists at a similar height
+      min_elbow_bend_deg: 45.0  # holding arms bent this much in the image...
+      foreshortened_forearm: 0.6  # ...or the forearm this short vs. the upper arm (toward the camera)
+      head_down_deg: 20.0  # head this far down over both hands = a device (phone factor), carrying unknown
+      min_knee_drop: 0.75  # standing: a knee this far below the hip line... (seated = not carrying; no legs = unknown)
+      max_knee_bend_deg: 36.0  # ...on a straight leg (walkers never bend more in the image, see trajectory posture)
+      band_below_shoulder: 0.2  # a load is held from this far below the shoulders...
+      band_above_hip: 0.2  # ...to this far above the hips (hands in front pockets sit at the hip line)
+      min_wrist_gap: 0.6  # wrists this far apart (~24 cm; clasped hands, a cup, a phone are closer)
+      side_margin: 0.15  # facing: wrists within the shoulder span plus this
+      cross_tolerance: 0.1  # facing: a wrist past the body midline by more = crossed arms
+      max_elbow_out: 0.35  # facing: elbows further out than this beyond the shoulder = hands on hips
+      side_min_reach: 0.7  # side-on: both wrists this far ahead of the torso line (clasped hands at the belly: 0.4-0.55 on R1)
+      max_gap_spread: 0.3  # wrist distance stays this close to the run's mean (a rigid object, not gesturing)
+      carry_min_speed_mps: 0.3  # carrying from keypoints only while walking: still, laps/desks/a bottle look the same
+      object_classes: ["suitcase"]  # COCO classes at the hands that count as carrying (not backpack/handbag);
+                                    # needs object_detection on and these in the detector's object_classes above
+      object_min_conf: 0.5
+      cart_min_reach: 0.7  # side-on: both wrists this far ahead of the torso line...
+      cart_max_elbow_bend_deg: 40.0  # ...on near-straight arms...
+      cart_max_above_hip: 0.8  # ...between this far above...
+      cart_max_below_hip: 0.3  # ...and this far below the hip line (handle height)
+      cart_min_speed_mps: 0.3  # while walking; standing with arms forward could be a railing
+      carry_min_s: 1.5  # held this long before it counts
+      cart_min_s: 1.5
+      max_gap_s: 0.5  # a run survives frames without the cue up to this long

@@ -114,3 +114,12 @@ string awareness_evidence_source  # last evidence this person knew the robot was
                                   # prior is not evidence and never shows here. Carried across LOST and merges.
 float32 awareness_evidence_age_s -1.0  # seconds from that evidence's stamp to this message's header stamp
                                        # (a reaction's stamp is when it started); -1 if source is ""
+
+# Availability over time (human_availability, AV-1..3): can the person react
+# right now? Moves toward 1 - sum(weights of the active factors) with
+# tau_availability_s; toward free_value (0.8) with none; back to 0.5 when the
+# person can't be judged (LOST, shoulders hidden).
+float32 availability_value 0.5       # 0 = fully occupied, 1 = free; 0.5 = don't know
+float32 availability_confidence 0.0  # 0..1; how much recent observation backs availability_value
+string[] availability_factors        # active factors by name: "phone_at_ear", "phone_in_hand",
+                                     # "carrying", "pushing_cart"

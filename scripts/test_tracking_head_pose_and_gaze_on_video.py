@@ -35,6 +35,7 @@ sys.path.insert(0, str(REPO_ROOT / "src" / "human_perception"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_awareness"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_visualization"))
 sys.path.insert(0, str(REPO_ROOT / "src" / "human_trajectory"))
+sys.path.insert(0, str(REPO_ROOT / "src" / "human_availability"))
 
 import cv2
 import numpy as np
@@ -42,6 +43,9 @@ from ultralytics import YOLO
 
 from _video_rotation import ensure_upright
 from _yolo_tracking_adapter import yolo_result_to_detections
+from human_availability.availability import AvailabilityAggregator
+from human_availability.carry import CARRYING, PUSHING_CART, CarryDetector
+from human_availability.phone import PHONE_AT_EAR, PHONE_IN_HAND, PhoneDetector, body_frame
 from human_awareness.awareness import AwarenessAggregator, AwarenessCue
 from human_gaze.gaze_pipeline import GazePipeline
 from human_gaze.upscaler import CropUpscaler
@@ -236,6 +240,12 @@ def main():
         confidence_time_s=args.awareness_confidence_time_s,
         weight_iris=args.awareness_weight_iris,
         weight_head=args.awareness_weight_head,
+    )
+    # Same defaults as human_availability.yaml (AV-1..3).
+    phones = PhoneDetector()
+    carry = CarryDetector()  # AV-3, keypoints + speed (no object detector here)
+    availability = AvailabilityAggregator(
+        weights={PHONE_AT_EAR: 0.5, PHONE_IN_HAND: 0.7, CARRYING: 0.3, PUSHING_CART: 0.4}
     )
 
     input_path = ensure_upright(video_path)
@@ -456,6 +466,31 @@ def main():
             trajectory.prune(published_ids)
             course_hysteresis.prune(published_ids)
 
+        # Same as availability_node: keypoints and head pitch of ACTIVE tracks only.
+        avail_rows = {}
+        for young_id, survivor_id in tracker.merged_ids.items():
+            if young_id not in published_ids:
+                phones.merge(young_id, survivor_id)
+                carry.merge(young_id, survivor_id)
+                availability.merge(young_id, survivor_id)
+        for t, _overlay, row in pending_rows:
+            kps = t.last_keypoints if t.state == ACTIVE and len(t.last_keypoints) else None
+            pitch = row["head_pitch_deg"] if t.state == ACTIVE else None
+            factors = phones.update(t.track_id, timestamp_s, kps, pitch)
+            velocity = traj_rows.get(t.track_id, {}).get("velocity_xy")
+            speed = float(np.hypot(*velocity)) if velocity is not None else None
+            factors += carry.update(t.track_id, timestamp_s, kps, pitch, speed)
+            judged = kps is not None and body_frame(kps, phones.params.min_keypoint_conf) is not None
+            est = availability.observe(t.track_id, timestamp_s, factors if judged else None)
+            avail_rows[t.track_id] = {
+                "availability_value": round(est.value, 4),
+                "availability_confidence": round(est.confidence, 4),
+                "availability_factors": list(est.factors),
+            }
+        phones.prune(published_ids)
+        carry.prune(published_ids)
+        availability.prune(published_ids)
+
         for t, overlay, row in pending_rows:
             estimate = estimates[t.track_id]
             overlay.awareness = (estimate.value, estimate.confidence)
@@ -464,6 +499,7 @@ def main():
                 row["awareness_value"] = estimate.value
                 row["awareness_confidence"] = estimate.confidence
                 row.update(traj_rows.get(t.track_id, {}))
+                row.update(avail_rows.get(t.track_id, {}))
                 export_file.write(json.dumps(row) + "\n")
 
         writer.write(annotated)

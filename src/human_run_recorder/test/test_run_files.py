@@ -22,6 +22,7 @@ position_valid=True, position_x=1.5, position_y=-0.25, position_std_m=0.1, posit
 velocity_valid=True, velocity_x=0.0, velocity_y=0.5, heading_valid=True, heading_deg=90.0, velocity_std_mps=0.05,
         collision_valid=False, on_collision_course=False, in_robot_path=False, min_separation_m=0.0,
         time_to_min_separation_s=0.0,
+        availability_value=0.5, availability_confidence=0.0, availability_factors=[],
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -137,3 +138,12 @@ def test_existing_run_folder_is_never_overwritten(tmp_path):
     (tmp_path / "run").mkdir()
     with pytest.raises(FileExistsError):
         RunWriter(tmp_path / "run")
+
+
+def test_availability_fields_and_line():
+    row = detection_to_row(det(availability_value=0.31, availability_confidence=0.9,
+                               availability_factors=["phone_in_hand"]), 1, 0.1, 100, 45.0)
+    assert row["availability_value"] == 0.31 and row["availability_factors"] == ["phone_in_hand"]
+    assert "avail 0.31 c0.90 phone_in_hand" in debug_lines(row)
+    unjudged = detection_to_row(det(), 1, 0.1, 100, 45.0)
+    assert not any(line.startswith("avail") for line in debug_lines(unjudged))  # confidence 0: no line

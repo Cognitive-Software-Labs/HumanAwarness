@@ -84,7 +84,7 @@ The script still draws them.
 
 - In: `image_topic` (`sensor_msgs/Image`, default `/camera/image_raw`),
   `detections_topic` (`PersonDetectionArray`, default
-  `human_awareness/awareness`).
+  `human_availability/people`).
 - Out: `debug_image_topic` (`sensor_msgs/Image`, bgr8, default
   `human_visualization/debug_image`), with the detections message's header.
 - Params: `src/human_visualization/config/human_visualization.yaml`.

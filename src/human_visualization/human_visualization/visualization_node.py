@@ -1,7 +1,7 @@
 """ROS2 node: the live counterpart of the video scripts' annotated output.
 
 Subscribes to the camera image and to the pipeline's final per-person output
-(human_awareness/awareness by default), pairs each detections message with
+(human_availability/people by default, the final output), pairs each detections message with
 the exact frame it was computed on (same header stamp), draws bbox, track id,
 looking label and awareness bar, and publishes the result as an Image topic
 to watch with rqt_image_view / RViz2 / Foxglove or record with ros2 bag. See
@@ -30,7 +30,7 @@ class VisualizationNode(Node):
         super().__init__("visualization_node")
 
         self.declare_parameter("image_topic", "/camera/image_raw")
-        self.declare_parameter("detections_topic", "human_awareness/awareness")
+        self.declare_parameter("detections_topic", "human_availability/people")
         self.declare_parameter("debug_image_topic", "human_visualization/debug_image")
         self.declare_parameter("image_buffer_size", 60)
         self.declare_parameter("aware_threshold_deg", 45.0)

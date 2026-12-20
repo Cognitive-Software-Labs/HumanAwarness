@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>human_availability</name>
+  <version>0.0.1</version>
+  <description>
+    Per-person availability over time ("can the person react right now?"),
+    kept per track_id from body cues - phone held at the ear, phone in hand
+    with the head down - each lowering it by its own weight: the second
+    dimension of the per-ID aggregation stage.
+  </description>
+  <maintainer email="lauramuresan420@gmail.com">Laura</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <depend>rclpy</depend>
+  <depend>human_awareness_msgs</depend>
+  <!-- only with object_detection:=true (optional phone-box confirmation) -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

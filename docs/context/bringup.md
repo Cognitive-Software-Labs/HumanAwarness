@@ -3,7 +3,7 @@
 ## What it is
 
 `human_awareness_bringup` is a launch-only package. Its
-`full_pipeline.launch.py` starts all seven stages with one command instead
+`full_pipeline.launch.py` starts all eight stages (availability added 2026-12-20) with one command instead
 of one terminal per stage: detection, tracking, head pose, gaze, trajectory,
 awareness and visualization. Two extras are optional: a webcam publisher and an
 `rqt_image_view` window on the annotated view.

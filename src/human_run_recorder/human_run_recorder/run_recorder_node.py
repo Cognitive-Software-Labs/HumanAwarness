@@ -47,7 +47,7 @@ class RunRecorderNode(Node):
         super().__init__("run_recorder_node")
 
         self.declare_parameter("image_topic", "/camera/image_raw")
-        self.declare_parameter("detections_topic", "human_awareness/awareness")
+        self.declare_parameter("detections_topic", "human_availability/people")
         self.declare_parameter("mark_topic", "human_run_recorder/mark")
         self.declare_parameter("runs_dir", "~/human_awareness_runs")
         self.declare_parameter("run_name", "")

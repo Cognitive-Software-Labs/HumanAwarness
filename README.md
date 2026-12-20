@@ -118,7 +118,7 @@ avoids Ultralytics' online check stalling on a network without internet.
 ros2 launch human_awareness_bringup full_pipeline.launch.py viewer:=true
 ```
 
-Starts all seven stages below plus, with `viewer:=true`, a window showing what
+Starts all eight stages below plus, with `viewer:=true`, a window showing what
 the robot sees with each person's box, id, LOOKING / NOT LOOKING and
 awareness drawn on. Other arguments:
 - `image_topic:=/your/camera/topic` if the robot's camera doesn't publish on
@@ -446,6 +446,51 @@ Unit tests for the core (no ROS needed):
 PYTHONPATH=src/human_awareness python3 -m pytest src/human_awareness/test -q
 ```
 
+
+### availability over time
+
+```bash
+ros2 launch human_availability human_availability.launch.py
+```
+
+Subscribes to `human_awareness/awareness` and publishes
+`human_availability/people`: the same `PersonDetectionArray` with
+`availability_value`, `availability_confidence` (both 0..1) and
+`availability_factors` (the active factors by name) for every tracked
+person. This is the pipeline's final output; the visualization and the run
+recorder read it.
+
+- Availability says whether the person can react right now: 0 = fully
+  occupied, 1 = free. A new person starts at 0.5 / 0.
+- Factors so far: `phone_at_ear` (one hand held against the side of the
+  head at cheek/jaw height, elbow down, forearm roughly vertical, for
+  1.5 s; a hand on the chin, a raised fist, a stretch or both hands at the
+  head don't count) and `phone_in_hand` (a hand in front of the torso on a
+  bent arm, head pitched down, for 1 s). Each one lowers the target by its
+  weight (0.5 / 0.7).
+- Optional phone-box confirmation: `object_detection:=true
+  object_weights:=<path to a YOLO detect .pt>` subscribes to the camera
+  image and runs a COCO detector; a "cell phone" box at the hand shortens
+  the hold to 0.5 s. No box never vetoes. Off by default; the weights are
+  never downloaded automatically.
+- `carrying` (both hands holding a load in front, wrists apart and steady,
+  while walking, for 1.5 s; or a suitcase at the hands, with the object
+  detector on and `suitcase` added to its `object_classes`) lowers it by
+  0.3; `pushing_cart` (side-on, both arms straight forward to hip height
+  while walking, 1.5 s) by 0.4. A backpack or a handbag doesn't count.
+  Standing still, seated or turned away is "can't tell", never carrying.
+- The value moves toward that target over `tau_availability_s` (4 s).
+  With no factor it moves toward 0.8, not 1.0, because conversation and
+  hurry aren't detected yet.
+- Someone who can't be judged (LOST, shoulders hidden) drifts back to 0.5.
+
+Parameters: `src/human_availability/config/human_availability.yaml`.
+Details: `docs/context/availability.md`.
+
+```bash
+cd src/human_availability && python -m pytest test
+```
+
 ### live visualization (see what the robot sees)
 
 ```bash
@@ -453,8 +498,8 @@ ros2 launch human_visualization human_visualization.launch.py
 ```
 
 Subscribes to the camera image (`image_topic`, default `/camera/image_raw`)
-and the awareness output (`detections_topic`, default
-`human_awareness/awareness`). It publishes `human_visualization/debug_image`:
+and the pipeline's final output (`detections_topic`, default
+`human_availability/people`). It publishes `human_visualization/debug_image`:
 the camera frame each result was computed on, with the same overlay as the
 full-chain video script. That's the bbox and `id N` (green, or orange
 "predicted" while the tracker coasts on Kalman), LOOKING AT ROBOT /
@@ -471,7 +516,7 @@ ros2 run rqt_image_view rqt_image_view /human_visualization/debug_image
 `foxglove_bridge`). Record a session to look at or score later:
 
 ```bash
-ros2 bag record /camera/image_raw /human_visualization/debug_image /human_awareness/awareness
+ros2 bag record /camera/image_raw /human_visualization/debug_image /human_availability/people
 ```
 
 To see one stage alone, point it at that stage's topic, e.g.

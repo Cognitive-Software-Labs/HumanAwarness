@@ -48,6 +48,7 @@ _STAGES = [
     ("human_gaze", "human_gaze.launch.py"),
     ("human_trajectory", "human_trajectory.launch.py"),
     ("human_awareness", "human_awareness.launch.py"),
+    ("human_availability", "human_availability.launch.py"),
     ("human_visualization", "human_visualization.launch.py"),
 ]
 

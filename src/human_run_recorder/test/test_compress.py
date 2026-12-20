@@ -31,6 +31,7 @@ def det():
         velocity_valid=True, velocity_x=0.0, velocity_y=0.5, heading_valid=True, heading_deg=90.0, velocity_std_mps=0.05,
         collision_valid=True, on_collision_course=False, in_robot_path=False, min_separation_m=2.5,
         time_to_min_separation_s=1.0,
+        availability_value=0.5, availability_confidence=0.0, availability_factors=[],
     )
 
 

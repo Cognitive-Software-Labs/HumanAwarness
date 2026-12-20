@@ -17,7 +17,7 @@ workspace under `src/`.
   pipeline architecture, parameter reference, and data-adapter contracts) —
   the source the "Parts" below were built from, including what isn't
   built yet ("C · Mediu"/environment, and everything in "D · Agregare"/
-  aggregation except awareness). See `docs/context/design_doc.md`.
+  aggregation except awareness and availability). See `docs/context/design_doc.md`.
 - **requirements** — the thesis requirements list (AW awareness 1-16, then
   geometry/trajectory, availability, willingness, environment and
   cooperation score), each with its implementation status. See
@@ -67,6 +67,12 @@ workspace under `src/`.
   confidence for "knows the robot is there", rising while `sees_robot`
   holds and fading over `tau_awareness_s` (`human_awareness` package,
   `awareness_node`). See `docs/context/awareness.md`.
+- **availability over time** — second piece of stage D: a per-track_id
+  value + confidence for "can react right now", lowered by named, weighted
+  factors (so far phone at the ear and phone in hand, from keypoints and
+  head pitch), changing over `tau_availability_s`; the pipeline's final
+  output (`human_availability` package, `availability_node`, after
+  awareness). See `docs/context/availability.md`.
 - **live visualization** — annotated camera view for a live/ROS run: pairs
   the camera image with the final per-person output by exact stamp and
   publishes it with bbox/id/looking/awareness drawn on, sharing its drawing
@@ -77,7 +83,7 @@ workspace under `src/`.
 Template for new entries:
 - **<part name>** — one-line description. See `docs/context/<part>.md`.
 -->
-- **bringup (whole pipeline in one launch)** — starts all seven stages plus
+- **bringup (whole pipeline in one launch)** — starts all eight stages plus
   an optional webcam and `rqt_image_view` window, with one `image_topic`
   remap for every stage (`human_awareness_bringup` package,
   `full_pipeline.launch.py`). See `docs/context/bringup.md`.

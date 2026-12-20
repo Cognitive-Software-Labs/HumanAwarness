@@ -95,6 +95,10 @@ def detection_to_row(det, frame: int, timestamp_s: float, stamp_ns: int, aware_t
         "in_robot_path": bool(det.in_robot_path) if det.position_valid else None,
         "min_separation_m": _r(det.min_separation_m, 2) if det.collision_valid else None,
         "time_to_min_separation_s": _r(det.time_to_min_separation_s, 1) if det.collision_valid else None,
+        # Availability (AV-1/AV-2): value/confidence, and the active factors by name.
+        "availability_value": _r(det.availability_value) if det.track_id >= 0 else None,
+        "availability_confidence": _r(det.availability_confidence) if det.track_id >= 0 else None,
+        "availability_factors": list(det.availability_factors) if det.track_id >= 0 else None,
     }
 
 
@@ -116,6 +120,9 @@ def debug_lines(row: dict) -> list[str]:
         lines.append(f"{flag} min {row['min_separation_m']:.1f}m @{row['time_to_min_separation_s']:.1f}s")
     elif row.get("in_robot_path"):
         lines.append("IN PATH course unknown")
+    if row.get("availability_value") is not None and row.get("availability_confidence"):
+        factors = " ".join(row.get("availability_factors") or [])
+        lines.append(f"avail {row['availability_value']:.2f} c{row['availability_confidence']:.2f} {factors}".rstrip())
     return lines
 
 
