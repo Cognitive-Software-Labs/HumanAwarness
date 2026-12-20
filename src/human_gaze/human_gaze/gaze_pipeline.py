@@ -26,6 +26,7 @@ yaw/pitch) the fusion above already selected - so it still produces a
 outright, same as `gaze_robot_deg` does.
 """
 
+import dataclasses
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -45,7 +46,7 @@ from human_gaze.fixation import FixationTracker
 from human_gaze.fusion import SOURCE_HEAD, FusedGaze, fuse
 from human_gaze.gaze_estimator import GazeEstimator
 from human_gaze.geometric_decision import GeometricGazeResult, evaluate as evaluate_geometric
-from human_gaze.mediapipe_gate import MediaPipeGate
+from human_gaze.mediapipe_gate import NO_FACE, MediaPipeGate
 from human_gaze.one_euro_filter import OneEuroFilter
 from human_head_pose.adapters import extract_head_crop
 from human_head_pose.geometry import yaw_pitch_to_vector
@@ -94,6 +95,8 @@ class GazePipeline:
         peripheral_buffer_deg: float = 5.0,
         head_only_extra_deg: float = 35.0,
         head_only_max_below_deg: float = 30.0,
+        head_only_max_total_deg: float = 45.0,
+        head_only_requires_face: bool = True,
         shoulder_width_prior_m: float = 0.40,
         person_height_prior_m: float = 1.70,
         camera_offset_right_m: float = 0.0,
@@ -140,6 +143,8 @@ class GazePipeline:
         self.peripheral_buffer_deg = peripheral_buffer_deg
         self.head_only_extra_deg = head_only_extra_deg
         self.head_only_max_below_deg = head_only_max_below_deg
+        self.head_only_max_total_deg = head_only_max_total_deg
+        self.head_only_requires_face = head_only_requires_face
         self.shoulder_width_prior_m = shoulder_width_prior_m
         self.person_height_prior_m = person_height_prior_m
         self.iris_veto_max_offset = iris_veto_max_offset
@@ -263,6 +268,7 @@ class GazePipeline:
             peripheral_buffer_deg=self.peripheral_buffer_deg,
             head_only_extra_deg=self.head_only_extra_deg,
             head_only_max_below_deg=self.head_only_max_below_deg,
+            head_only_max_total_deg=self.head_only_max_total_deg,
         )
 
     def _apply_iris_veto(
@@ -348,10 +354,17 @@ class GazePipeline:
         if not gate_result.passed:
             fixation_tracker.update(None, timestamp_s)
             fused = head_only()
+            geo = geometric(fused)
+            if self.head_only_requires_face and gate_result.reason == NO_FACE and geo is not None:
+                # The crop was big enough for MediaPipe, which found no face:
+                # head bent down, back of the head, occluded - the head pose
+                # isn't trustworthy enough for "looking" (unknown instead).
+                # R1 clip: 187 -> 121 false frames, every clip improves.
+                geo = dataclasses.replace(geo, sees_robot=False, direct_contact=False)
             return self._apply_iris_veto(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, gate_result.reason,
-                    geometric=geometric(fused), eye_width_px=eye_width_px,
+                    geometric=geo, eye_width_px=eye_width_px,
                 ),
                 gate_result.iris_horiz_pos, head_yaw_deg,
             )

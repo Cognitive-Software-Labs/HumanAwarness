@@ -224,3 +224,43 @@ def test_jump_gate_scales_with_measurement_uncertainty():
 
     assert not jump(0.1).position_valid  # 2.5 m against 0.1 m noise: rejected
     assert jump(1.3).position_valid  # 2.5 m against a far shoulder-width range: ordinary noise
+
+
+# --- seated people are not walking (posture gate) ---
+
+
+def legs_walk(tracker, posture_of, n, velocity=(0.4, 0.0), track_id=1):
+    """A walk whose frames carry posture_of(i) as leg evidence."""
+    est = []
+    for i in range(n):
+        t = i * DT
+        est.append(tracker.update(track_id, t, meas(2.0 + velocity[0] * t, velocity[1] * t, 0.05), posture_of(i)))
+    return est
+
+
+def test_seated_person_shifting_legs_is_not_moving():
+    # ankles slide 0.4 m/s toward the camera while the legs say seated
+    est = legs_walk(TrajectoryTracker(), lambda i: "seated", 30)[-1]
+    assert est.velocity_valid and est.speed == pytest.approx(0.4, abs=0.05)  # velocity still reported
+    assert est.seated and not est.moving and not est.heading_valid
+
+
+def test_standing_up_and_walking_is_moving_again():
+    tracker = TrajectoryTracker()
+    legs_walk(tracker, lambda i: "seated", 20, velocity=(0.0, 0.0))
+    # stands up: standing evidence outnumbers seated within the window
+    est = [tracker.update(1, (20 + i) * DT, meas(2.0 - 0.8 * i * DT, 0.0, 0.05), "standing") for i in range(25)]
+    first_unseated = next(i for i, e in enumerate(est) if not e.seated)
+    assert first_unseated <= 8  # < 0.6 s at 15 Hz
+    assert est[-1].moving and est[-1].speed == pytest.approx(0.8, abs=0.1)
+
+
+def test_sporadic_seated_evidence_with_hidden_legs_does_not_gate():
+    # legs mostly unknown (occluded), an odd hallucinated "seated" frame: a walker stays a walker
+    est = legs_walk(TrajectoryTracker(), lambda i: "seated" if i % 4 == 0 else "", 30)[-1]
+    assert not est.seated and est.moving
+
+
+def test_posture_gate_off():
+    est = legs_walk(TrajectoryTracker(seated_min_frames=0), lambda i: "seated", 30)[-1]
+    assert not est.seated and est.moving

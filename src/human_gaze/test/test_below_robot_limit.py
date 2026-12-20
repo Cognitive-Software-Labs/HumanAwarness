@@ -62,3 +62,17 @@ def test_measured_against_robot_not_camera():
     to_robot = (robot - person) / np.linalg.norm(robot - person)
     result = evaluate(to_robot, person, robot, "ground_plane", "head")
     assert result.sees_robot and result.below_robot_deg == pytest.approx(0.0, abs=1e-9)
+
+
+def test_head_only_allowance_is_capped_when_close():
+    """1.6 m away the cone is ~10.6 deg, so cone + 5 + 35 would be ~50.6 deg;
+    the cap keeps a head turned 48 deg away from counting."""
+    close = np.array([0.0, 0.0, 1.6])
+    toward = -close / np.linalg.norm(close)
+    gaze = direction(180.0 + 48.0, 0.0)
+    uncapped = evaluate(gaze, close, ROBOT_AT_CAMERA, "ground_plane", "head", head_only_max_total_deg=90.0)
+    capped = evaluate(gaze, close, ROBOT_AT_CAMERA, "ground_plane", "head")
+    assert uncapped.sees_robot and not capped.sees_robot
+    assert capped.theta_to_robot_deg == pytest.approx(48.0)
+    assert evaluate(direction(180.0 + 40.0, 0.0), close, ROBOT_AT_CAMERA, "ground_plane", "head").sees_robot
+    assert below_robot_deg(gaze, toward) == pytest.approx(0.0, abs=1e-9)

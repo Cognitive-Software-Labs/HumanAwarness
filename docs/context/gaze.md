@@ -878,6 +878,61 @@ early, from frames 3-10 (face toward the camera, eyes on a phone) and the
 phone posture hovering at -29..-32° on a few frames. Two labeled people, so
 treat these as cases, not rates.
 
+### No face / 45° cap for head-only frames (2026-12-20)
+
+With the R1 distances corrected (estimated fisheye lens + the measured
+25° head tilt, see `trajectory.md` "R1 lens"), seated people measure
+1.5-1.7 m instead of ~4.4 m, and R1 precision got worse (122749 0.637 ->
+0.553, 122231 0.078 -> 0.051). Two geometric reasons:
+
+- the head-only allowance is cone + 5 + 35 and the cone is atan(0.3 / d):
+  ~44° at 4.4 m, ~51° at 1.6 m, so heads turned 45-52° away started to
+  count - most of those frames already said "head turned away from gaze
+  range";
+- the robot centre sits 0.25 m below the camera, so up close a head bent
+  over a phone is a few degrees less "below the robot" and slipped under
+  the 30° head-down limit (P2 over his phone: 11 -> 46 false frames).
+
+Every "looking" frame on all four labeled clips is head-only (0 iris
+frames on R1; ~12 px eyes), and the iris position doesn't separate true
+from false looks there (0.46-0.52 vs 0.45-0.55), so the fixes are on the
+head-only path:
+
+- **`head_only_requires_face`** (true): MediaPipe got a big enough head
+  crop (`mp_min_head_px`) and found no face - head bent down, back of the
+  head, occluded - so the head pose isn't trusted for "looking":
+  `sees_robot`/`direct_contact` false (unknown, not "looking away").
+- **`head_only_max_total_deg`** (45): caps the whole head-only allowance
+  instead of letting it grow as people come closer; 45 = `max_yaw_gaze_deg`
+  and the eye-rotation limit already cited above.
+
+Replayed (not re-decided offline), all four labeled clips, R1 with lens +
+pitch 25, labels remapped per frame by box overlap (a replay's track IDs
+differ from the live run's, and swap mid-clip on 122231):
+
+| clip | before (P / R / FP rate) | no face + cap 45 |
+|---|---|---|
+| R1 122749 | 0.553 / 0.957 / 0.142 | **0.754 / 0.935 / 0.056** |
+| R1 122231 | 0.051 / 0.769 / 0.240 | **0.099 / 0.692 / 0.105** |
+| phone 1017 | 0.855 / 0.904 / 0.080 | **0.874 / 0.892 / 0.067** |
+| phone 1117_04 | 0.662 / 0.898 / 0.118 | **0.725 / 0.892 / 0.087** |
+| all four | | 0.761 / 0.893 |
+
+Awareness on 122231 (the only clip with notice labels): before, both
+people were false "aware" from frame 17, ~9 s before they noticed the
+robot. After: P1 aware 0.9 s after noticing; P2 stays unknown until much
+later (+124 s) - late, but not a false "aware".
+
+122231 stays low because only 13 of its 791 labeled frames are "looking"
+(1.6%; 14-34% on the other clips). The ~80 false frames left there are
+one person looking down at the other's phone with the head only ~13°
+down, and turning 15-35° toward him while talking - indistinguishable
+from real glances by head angle, and no eye signal at that resolution.
+Tried and rejected: a stricter iris veto (122749 recall to 0.80 or
+lower), "sustained blink + head below the robot" (catches nothing once
+the geometry is right), a 20° head-down limit (no gain once no-face is
+in; 15° costs phone recall).
+
 ### Head-crop upscaling: tried, kept off (2026-12-14)
 
 Question: the R1's eyes are ~11 px wide at 4-5 m (p10-p90 9-12.5 px on
@@ -1080,11 +1135,17 @@ and `camera_pitch_deg` is static, so tests should keep the head level.
   camera stream, a low-resolution gaze model, smoothing MobileGaze's yaw
   over a few frames before the fixation check, and an EAR threshold for
   ~10 px eyes (false blinks).
-- **R1 distances are about twice too long** (found from trajectory,
-  2026-12-14, `docs/context/trajectory.md` "Real footage"): people seated
-  ~2 m away measure 4.6 m on the 70° pinhole fallback, ~2.3 m on a 146°
-  fisheye guess. `distance_m` and so the robot cone are off by the same
-  factor until the R1 camera is calibrated.
+- **The R1 lens is estimated, not calibrated** (2026-12-14,
+  `docs/context/trajectory.md` "R1 lens"): on the 70° pinhole fallback
+  R1 distances were about twice too long; `config/r1_camera_info.yaml`
+  (equidistant fisheye found from straight lines in the footage) fixes
+  that, to be replaced by a checkerboard calibration. Pass it with
+  `camera_info_file:=`.
+- **Shoulder-width distance is now a range from the angle between the
+  shoulder rays** (`distance_estimator.angular_size_range_m`), placed along
+  the viewing ray like the ground-plane tier. The old z = 1 plane span read
+  a person facing the camera cos(theta) too close off-axis (3x at 70° on a
+  fisheye), which enlarged their robot cone - toward false "aware".
 - **Camera model not yet run against a real calibrated camera.** The
   camera_info / fisheye path (AW-11, "Camera model" above) is tested on
   synthetic lenses and a live CameraInfo publisher only; no deployment

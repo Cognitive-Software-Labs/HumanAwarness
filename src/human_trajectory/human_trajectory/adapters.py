@@ -15,6 +15,8 @@ from human_trajectory.geometry import (
     ray_covariance,
     rotation_from_quaternion,
 )
+from human_trajectory.posture import UNKNOWN as POSTURE_UNKNOWN
+from human_trajectory.posture import PostureParams, leg_evidence
 from human_trajectory.trajectory import Measurement, TrajectoryEstimate
 
 # human_tracking's state for a track matched to a detection this frame; a
@@ -38,6 +40,7 @@ def detection_measurement(
     shoulder_width_prior_m: float,
     person_height_prior_m: float,
     min_keypoint_conf: float,
+    torso_length_prior_m: float = 0.52,
 ) -> Measurement | None:
     """This frame's world-frame measurement of the person, or None (not
     ACTIVE, or no distance tier worked)."""
@@ -47,8 +50,17 @@ def detection_measurement(
     bbox = (det.bbox_x, det.bbox_y, det.bbox_x + det.bbox_width, det.bbox_y + det.bbox_height)
     return keypoints_measurement(
         keypoints, bbox, intrinsics, camera_in_ground, ground_in_world, noise,
-        shoulder_width_prior_m, person_height_prior_m, min_keypoint_conf,
+        shoulder_width_prior_m, person_height_prior_m, min_keypoint_conf, torso_length_prior_m,
     )
+
+
+def detection_posture(det, intrinsics: CameraIntrinsics, camera_in_ground: Transform, params: PostureParams) -> str:
+    """This frame's seated / standing leg evidence for an ACTIVE track
+    (posture.leg_evidence), "" otherwise."""
+    if det.state != ACTIVE:
+        return POSTURE_UNKNOWN
+    keypoints = [(kp.x, kp.y, kp.confidence) for kp in det.keypoints]
+    return leg_evidence(keypoints, intrinsics, camera_in_ground.rotation, params)
 
 
 def keypoints_measurement(
@@ -61,12 +73,14 @@ def keypoints_measurement(
     shoulder_width_prior_m: float,
     person_height_prior_m: float,
     min_keypoint_conf: float,
+    torso_length_prior_m: float = 0.52,
 ) -> Measurement | None:
     """`detection_measurement` from plain keypoints [(x, y, conf)] and a box
     (offline scripts, no message)."""
     keypoints, bbox = list(keypoints), tuple(bbox_xyxy)
     floor = measure_floor_position(
-        keypoints, bbox, intrinsics, camera_in_ground, shoulder_width_prior_m, person_height_prior_m, min_keypoint_conf
+        keypoints, bbox, intrinsics, camera_in_ground, shoulder_width_prior_m, person_height_prior_m, min_keypoint_conf,
+        torso_length_prior_m,
     )
     if floor is None:
         return None

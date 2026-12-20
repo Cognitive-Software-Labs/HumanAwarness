@@ -68,6 +68,15 @@ def test_collision_line_and_fields():
     assert debug_lines(row)[-1] == "ON COURSE in path min 0.4m @3.2s"
     unknown = detection_to_row(det(head_pose_valid=False), 0, 0.0, 0, 45.0)
     assert unknown["on_collision_course"] is None and len(debug_lines(unknown)) == 1
+    assert unknown["in_robot_path"] is False
+
+
+def test_in_robot_path_needs_only_a_position():
+    row = detection_to_row(det(head_pose_valid=False, in_robot_path=True), 0, 0.0, 0, 45.0)
+    assert row["on_collision_course"] is None and row["in_robot_path"] is True
+    assert debug_lines(row)[-1] == "IN PATH course unknown"
+    no_position = detection_to_row(det(head_pose_valid=False, position_valid=False, in_robot_path=False), 0, 0.0, 0, 45.0)
+    assert no_position["in_robot_path"] is None
 
 
 def test_lost_gallery_is_not_written():

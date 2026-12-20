@@ -26,7 +26,10 @@
 # arrives they fall back to camera_hfov_deg as an undistorted pinhole, which
 # is wrong for a 146 deg lens (~20 deg off halfway to the edge) - so leave
 # camera_hfov_deg at 70 and make sure the R1's camera_info is published and
-# calibrated (an all-zero K is ignored). See docs/context/gaze.md.
+# calibrated (an all-zero K is ignored). The R1 publishes none: until it is
+# calibrated, launch with camera_info_file:=<share>/human_gaze/config/
+# r1_camera_info.yaml (estimated from its footage, docs/context/trajectory.md
+# "R1 lens").
 
 /**:  # gaze_node, and trajectory_node for camera_height_m / camera_pitch_deg (static rig only)
   ros__parameters:
@@ -42,9 +45,14 @@
     # down (most robot-mounted cameras looking down at people are
     # positive here). Negative = tilted up.
     # R1 has a 2-DOF head, so this changes whenever the head tilts - this
-    # file is static, so keep the head level (0) while testing. Not tracked
-    # live from the head joints (see docs/context/gaze.md "Not done yet").
-    camera_pitch_deg: 0.0
+    # file is static. Not tracked live from the head joints (see
+    # docs/context/gaze.md "Not done yet"); with tf, trajectory_node takes
+    # the real tilt from tf instead.
+    # MEASURED from the recorded R1 runs (2026-12): the head camera was
+    # tilted down 22.7-26.8 deg in 7 of 8 runs (median ~25), from where the
+    # room's vertical edges converge (docs/context/trajectory.md "R1 lens").
+    # With 0 here every R1 ankle distance came out far too long.
+    camera_pitch_deg: 25.0
 
     # Where the ROBOT'S OWN BODY CENTER is relative to the camera, measured
     # along the CAMERA'S OWN viewing directions (not the robot's body

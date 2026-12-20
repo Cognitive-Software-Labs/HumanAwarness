@@ -138,7 +138,10 @@ Implementation: `human_trajectory` (`docs/context/trajectory.md`).
    2026-12-14)*: > 15 m from the camera or > 2 m from the filter's
    prediction is rejected; 3 consistent rejections restart the filter.
    The 2 m jump must also be statistically implausible (Mahalanobis), so
-   far people's noisy ranges aren't thrown out.
+   far people's noisy ranges aren't thrown out. 2026-12-20: torso
+   distance tier, angle-based shoulder width, seated-posture gate,
+   steadied collision flag, `in_robot_path` from position alone
+   (`trajectory.md`, "Refinements after the R1 lens/tilt fix").
 4. Mark whether the person is on a collision course with the robot's
    planned path. Still decide whether the person is aware of the robot. —
    **done** *(code, 2026-12-14)*: person motion vs. the robot's plan

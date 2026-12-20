@@ -59,6 +59,7 @@ def evaluate(
     peripheral_buffer_deg: float = 5.0,
     head_only_extra_deg: float = 35.0,
     head_only_max_below_deg: float = 30.0,
+    head_only_max_total_deg: float = 45.0,
 ) -> GeometricGazeResult:
     """`gaze_vector` is in the camera optical frame - head pose and MobileGaze
     report ray-relative angles, so callers rotate them out of the head's ray
@@ -81,7 +82,13 @@ def evaluate(
     R1 that alone was 69 of 158 false "looking" frames - so a head-only
     frame that far below never counts as `sees_robot`. Measured against the
     direction to the robot, not the camera, so a robot body well below its
-    camera still counts as looked at."""
+    camera still counts as looked at.
+
+    The whole head-only allowance (cone + buffer + extra) is capped at
+    `head_only_max_total_deg`: the cone grows as a person comes closer
+    (atan(radius / d): 4 deg at 4.4 m, 11 deg at 1.6 m), and past ~45 deg
+    the eyes can't make up the difference - gaze's own max_yaw_gaze_deg
+    already calls such a head "turned away"."""
     if person_position_camera_frame is None:
         return GeometricGazeResult(None, distance_method, None, False, False)
 
@@ -97,7 +104,10 @@ def evaluate(
     cone_deg = robot_cone_half_angle_deg(distance_m, robot_radius_m)
     extra_deg = head_only_extra_deg if source == "head" else 0.0
     below_deg = below_robot_deg(gaze_vector, direction_to_robot)
-    sees_robot = theta_deg <= cone_deg + peripheral_buffer_deg + extra_deg
+    allowance_deg = cone_deg + peripheral_buffer_deg + extra_deg
+    if source == "head":
+        allowance_deg = min(allowance_deg, head_only_max_total_deg)
+    sees_robot = theta_deg <= allowance_deg
     if source == "head" and below_deg > head_only_max_below_deg:
         sees_robot = False
     direct_contact = theta_deg <= theta_contact_deg

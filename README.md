@@ -367,9 +367,17 @@ position on the floor (`position_x/y`, in the array's `position_frame`),
 
 The full-chain video script runs this stage offline on a static rig and
 exports positions, velocities and collision flags per row
-(`--camera-info-file` for a calibrated or fisheye lens). On the R1
-recordings the uncalibrated lens makes every distance about twice too long
-— calibrate the R1 camera first.
+(`--camera-info-file` for a calibrated or fisheye lens).
+
+**R1 lens:** the R1 publishes no `camera_info`, and the 70° pinhole
+fallback made every R1 distance about twice too long. Use the estimated
+fisheye model (found from straight lines in its footage; replace with a
+checkerboard calibration when possible):
+
+```bash
+ros2 launch human_awareness_bringup full_pipeline.launch.py \
+    camera_info_file:=$(ros2 pkg prefix human_gaze)/share/human_gaze/config/r1_camera_info.yaml
+```
 
 Without tf (`world_frame:=none`) it uses `camera_height_m` /
 `camera_pitch_deg` from `robot_rig.yaml`, positions in `camera_ground`.
@@ -558,7 +566,8 @@ To re-run a recording with different parameters, give `camera.mkv` to
 `scripts/test_tracking_head_pose_and_gaze_on_video.py`. That script doesn't
 read `robot_rig.yaml`, so for the R1 add `--camera-height-m 1.10
 --camera-offset-right-m -0.03 --camera-offset-down-m 0.25
---camera-offset-forward-m -0.08`. Details: `docs/context/run_recorder.md`.
+--camera-offset-forward-m -0.08 --camera-pitch-deg 25 --camera-info-file
+src/human_gaze/config/r1_camera_info.yaml`. Details: `docs/context/run_recorder.md`.
 
 Unit tests:
 

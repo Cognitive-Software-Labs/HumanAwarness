@@ -89,9 +89,10 @@ def detection_to_row(det, frame: int, timestamp_s: float, stamp_ns: int, aware_t
         "velocity_xy": [_r(det.velocity_x, 3), _r(det.velocity_y, 3)] if det.velocity_valid else None,
         "velocity_std_mps": _r(det.velocity_std_mps, 3) if det.velocity_valid else None,
         "heading_deg": _r(det.heading_deg, 1) if det.heading_valid else None,
-        # Collision course (G4); None = unknown this frame.
+        # Collision course (G4); None = unknown this frame. in_robot_path needs
+        # only a position (False without a plan), on_collision_course a velocity too.
         "on_collision_course": bool(det.on_collision_course) if det.collision_valid else None,
-        "in_robot_path": bool(det.in_robot_path) if det.collision_valid else None,
+        "in_robot_path": bool(det.in_robot_path) if det.position_valid else None,
         "min_separation_m": _r(det.min_separation_m, 2) if det.collision_valid else None,
         "time_to_min_separation_s": _r(det.time_to_min_separation_s, 1) if det.collision_valid else None,
     }
@@ -113,6 +114,8 @@ def debug_lines(row: dict) -> list[str]:
         if row.get("in_robot_path"):
             flag += " in path"
         lines.append(f"{flag} min {row['min_separation_m']:.1f}m @{row['time_to_min_separation_s']:.1f}s")
+    elif row.get("in_robot_path"):
+        lines.append("IN PATH course unknown")
     return lines
 
 

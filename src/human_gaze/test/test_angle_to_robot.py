@@ -21,8 +21,7 @@ SHOULDER_PRIOR_M = 0.40
 
 def keypoints(nose_u, nose_v, shoulder_px=100.0):
     """COCO-17, nose and eyes and both shoulders confident, nothing below
-    them: the distance comes from the shoulder-width prior, so the person
-    sits at depth SHOULDER_PRIOR_M * fx / shoulder_px."""
+    them: the distance comes from the shoulder-width prior (see depth_m)."""
     kps = [(0.0, 0.0, 0.0)] * 17
     kps[0] = (nose_u, nose_v, 0.9)
     kps[1] = (nose_u - 10.0, nose_v - 8.0, 0.9)
@@ -32,8 +31,18 @@ def keypoints(nose_u, nose_v, shoulder_px=100.0):
     return kps
 
 
-def depth_m(shoulder_px=100.0):
-    return SHOULDER_PRIOR_M * INTRINSICS.fx / shoulder_px
+def _ray(u, v):
+    r = np.array([(u - INTRINSICS.cx) / INTRINSICS.fx, (v - INTRINSICS.cy) / INTRINSICS.fy, 1.0])
+    return r / np.linalg.norm(r)
+
+
+def depth_m(nose_u=INTRINSICS.cx, nose_v=INTRINSICS.cy, shoulder_px=100.0):
+    """Forward depth of the person keypoints() draws: the shoulder prior
+    subtends the angle between the two shoulder rays, which gives the range,
+    placed along the nose's ray."""
+    left, right = _ray(nose_u - shoulder_px / 2.0, nose_v + 60.0), _ray(nose_u + shoulder_px / 2.0, nose_v + 60.0)
+    angle = math.acos(float(np.dot(left, right)))
+    return SHOULDER_PRIOR_M / (2.0 * math.tan(angle / 2.0)) * _ray(nose_u, nose_v)[2]
 
 
 @pytest.fixture
@@ -119,7 +128,7 @@ def test_robot_beside_the_camera_for_an_off_centre_person(make_pipeline, offset_
     nose_u = INTRINSICS.cx + 200.0
     tan_b = (nose_u - INTRINSICS.cx) / INTRINSICS.fx
     b_deg = math.degrees(math.atan(tan_b))
-    d = depth_m()
+    d = depth_m(nose_u, INTRINSICS.cy)
     robot_heading_deg = math.degrees(math.atan2(d * tan_b - offset_right_m, d))
     yaw_to_robot = robot_heading_deg - b_deg  # ray-relative: 0 = toward the camera
 
@@ -195,3 +204,25 @@ def test_no_reference_pixel_still_reports_the_angle_to_the_camera(make_pipeline)
     )
     assert result.geometric is None
     assert result.gaze_robot_deg == pytest.approx(30.0)
+
+
+def test_no_face_on_a_big_head_crop_is_not_looking(monkeypatch):
+    """MediaPipe got a crop big enough and found no face (head bent down,
+    back of the head): a frontal head pose doesn't count as looking."""
+    from human_gaze.mediapipe_gate import EyeGazeGateResult
+
+    class NoFace:
+        def process(self, crop):
+            return EyeGazeGateResult(passed=False, reason="no face")
+
+    monkeypatch.setattr(gaze_pipeline_module, "GazeEstimator", lambda **kwargs: None)
+    monkeypatch.setattr(gaze_pipeline_module, "MediaPipeGate", lambda **kwargs: NoFace())
+
+    def run(requires_face):
+        pipeline = gaze_pipeline_module.GazePipeline(mp_min_head_px=1.0, head_only_requires_face=requires_face)
+        return head_only(pipeline, INTRINSICS.cx, INTRINSICS.cy, 0.0, 0.0)
+
+    strict, lenient = run(True), run(False)
+    assert strict.gate_reason == "no face"
+    assert lenient.geometric.sees_robot  # facing the camera dead on...
+    assert not strict.geometric.sees_robot and not strict.geometric.direct_contact  # ...but no face was seen

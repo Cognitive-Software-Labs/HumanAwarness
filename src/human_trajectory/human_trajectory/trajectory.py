@@ -17,6 +17,12 @@ seconds, positions are floor (x, y) in one world frame.
   short noisy window is not walking. A window velocity faster than
   `max_speed_mps` is not a person (an ankle keypoint sliding up a hidden
   leg moves the floor point metres in a few frames): velocity unknown.
+  Nor is a seated person moving: the caller passes each frame's posture
+  evidence (`posture.leg_evidence`), and a track whose last
+  `posture_window_s` holds at least `seated_min_frames` seated frames,
+  making up at least `seated_min_fraction` of the window's frames and
+  outnumbering the standing ones, is `seated` - shifting legs move the
+  ankle floor point, but not the person. Velocity is still reported.
 - G3: a measurement further than `max_distance_m` from the camera, or both
   more than `max_jump_m` from where the filter expected the person and
   statistically implausible there (Mahalanobis distance^2 over `jump_gate`
@@ -36,6 +42,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from human_trajectory.posture import SEATED, STANDING
 
 # A stamp more than this far behind the newest one means the source
 # restarted (a looping bag); anything closer is a message out of order.
@@ -75,6 +83,7 @@ class TrajectoryEstimate:
     heading_valid: bool = False  # also "moving": speed clears the noise (see module doc)
     heading_rad: float = 0.0
     velocity_std_mps: float = 0.0  # 1-sigma of each velocity component, from the fit
+    seated: bool = False  # recent frames' legs say seated: never "moving"
 
     @property
     def speed(self) -> float:
@@ -143,6 +152,7 @@ class _Track:
     method: str
     history: deque = field(default_factory=deque)  # (t, x, y, method) accepted measurements
     rejected: list = field(default_factory=list)  # consecutive rejected measurement positions
+    posture: deque = field(default_factory=deque)  # (t, posture.SEATED / STANDING / UNKNOWN)
 
 
 class TrajectoryTracker:
@@ -161,6 +171,9 @@ class TrajectoryTracker:
         max_gap_s: float = 1.0,
         accel_sigma_mps2: float = 1.0,
         init_speed_sigma_mps: float = 1.0,
+        posture_window_s: float = 1.0,
+        seated_min_frames: int = 3,
+        seated_min_fraction: float = 0.5,
     ):
         self.traj_window_s = traj_window_s
         self.min_velocity_window_s = min_velocity_window_s
@@ -176,25 +189,37 @@ class TrajectoryTracker:
         self.max_gap_s = max_gap_s
         self.accel_sigma_mps2 = accel_sigma_mps2
         self.init_speed_sigma_mps = init_speed_sigma_mps
+        self.posture_window_s = posture_window_s
+        self.seated_min_frames = seated_min_frames  # 0 = never seated (posture gate off)
+        self.seated_min_fraction = seated_min_fraction
         self._tracks: dict[int, _Track] = {}
 
     def _start(self, track_id: int, t: float, m: Measurement) -> _Track:
+        old = self._tracks.get(track_id)
         track = _Track(ConstantVelocityFilter(m.xy, m.covariance, self.init_speed_sigma_mps), t, m.method)
+        if old is not None:
+            track.posture = old.posture  # same person: a filter restart doesn't change how they sit
         track.history.append((t, float(m.xy[0]), float(m.xy[1]), m.method))
         self._tracks[track_id] = track
         return track
 
-    def update(self, track_id: int, t: float, measurement: Measurement | None) -> TrajectoryEstimate:
+    def update(self, track_id: int, t: float, measurement: Measurement | None, posture: str = "") -> TrajectoryEstimate:
         """This frame's estimate for `track_id`. `measurement` None (nothing
-        measured this frame) keeps the state and reports unknown."""
+        measured this frame) keeps the state and reports unknown. `posture`:
+        this frame's `posture.leg_evidence` ("" = unknown)."""
         if measurement is None:
             return UNKNOWN
+        track = self._tracks.get(track_id)
+        if track is not None:
+            self._observe_posture(track, t, posture)
         if not (math.isfinite(measurement.range_m) and measurement.range_m <= self.max_distance_m):
             self.rejections["far"] += 1
             return UNKNOWN  # G3: implausibly far, never filtered in
-        track = self._tracks.get(track_id)
         if track is None or t - track.last_s > self.max_gap_s:
-            return self._estimate(self._start(track_id, t, measurement), t)
+            track = self._start(track_id, t, measurement)
+            if not track.posture or track.posture[-1][0] != t:
+                self._observe_posture(track, t, posture)
+            return self._estimate(track, t)
         dt = t - track.last_s
         if dt <= 0.0:
             return UNKNOWN  # same instant again: already measured
@@ -224,20 +249,37 @@ class TrajectoryTracker:
             track.history.popleft()
         return self._estimate(track, t)
 
+    def _observe_posture(self, track: _Track, t: float, posture: str) -> None:
+        track.posture.append((t, posture))
+        while track.posture and track.posture[0][0] < t - self.posture_window_s:
+            track.posture.popleft()
+
+    def _seated(self, track: _Track) -> bool:
+        if self.seated_min_frames <= 0 or not track.posture:
+            return False
+        seated = sum(1 for _, p in track.posture if p == SEATED)
+        standing = sum(1 for _, p in track.posture if p == STANDING)
+        return (
+            seated >= self.seated_min_frames
+            and seated >= self.seated_min_fraction * len(track.posture)
+            and seated > standing
+        )
+
     def _estimate(self, track: _Track, t: float) -> TrajectoryEstimate:
         x, y = track.filter.position
+        seated = self._seated(track)
+        position = (True, float(x), float(y), track.filter.position_std, track.method)
         velocity = self._window_velocity(track, t)
         if velocity is None:
-            return TrajectoryEstimate(True, float(x), float(y), track.filter.position_std, track.method)
+            return TrajectoryEstimate(*position, seated=seated)
         vx, vy, v_std = velocity
         speed = math.hypot(vx, vy)
         if speed > self.max_speed_mps:
             self.rejections["too_fast"] += 1
-            return TrajectoryEstimate(True, float(x), float(y), track.filter.position_std, track.method)
-        moving = speed >= self.heading_min_speed_mps and speed >= self.motion_z * v_std
+            return TrajectoryEstimate(*position, seated=seated)
+        moving = speed >= self.heading_min_speed_mps and speed >= self.motion_z * v_std and not seated
         return TrajectoryEstimate(
-            True, float(x), float(y), track.filter.position_std, track.method,
-            True, vx, vy, moving, math.atan2(vy, vx) if moving else 0.0, v_std,
+            *position, True, vx, vy, moving, math.atan2(vy, vx) if moving else 0.0, v_std, seated,
         )
 
     def _window_velocity(self, track: _Track, t: float) -> tuple[float, float, float] | None:

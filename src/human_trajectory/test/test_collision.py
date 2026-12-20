@@ -6,13 +6,19 @@ import math
 import numpy as np
 import pytest
 
+from human_trajectory.trajectory import TrajectoryEstimate
+
 from human_trajectory.collision import (
     PATH,
     STATIC,
     VELOCITY,
     RobotMotion,
+    UNKNOWN,
+    CollisionEstimate,
+    CourseHysteresis,
     RobotVelocity,
     assess,
+    assess_estimate,
     point_at,
     project_onto_path,
 )
@@ -104,3 +110,82 @@ def test_robot_velocity_from_positions():
     v.reset()
     assert v.update(5.0, np.zeros(2)) == pytest.approx([0.0, 0.0])
     assert not math.isnan(out[0])
+
+
+# --- in_robot_path from a position alone (velocity not known yet) ---
+
+
+def test_in_path_without_a_velocity():
+    r = assess((3.0, 0.2), None, 0.1, robot(STRAIGHT))
+    assert r.in_path
+    # standing 3 m ahead the robot (0.5 m/s, 5 s) reaches them: on course already
+    assert r.valid and r.on_course
+
+
+def test_unknown_velocity_and_clear_standing_is_unknown_not_clear():
+    # in the plan's corridor but 8 m ahead: standing, the robot doesn't reach them in 5 s,
+    # but walking toward it they could be - unknown, with in_path still decided
+    r = assess((8.0, 0.0), None, 0.1, robot(STRAIGHT))
+    assert not r.valid and not r.on_course and r.in_path
+    off = assess((8.0, 3.0), None, 0.1, robot(STRAIGHT))
+    assert not off.valid and not off.in_path
+
+
+def test_assess_estimate_picks_the_velocity():
+    r = robot(STRAIGHT)
+    assert assess_estimate(TrajectoryEstimate(), r) is UNKNOWN
+    assert assess_estimate(TrajectoryEstimate(True, 3.0, 0.0, 0.1), None) is UNKNOWN
+    no_velocity = assess_estimate(TrajectoryEstimate(True, 8.0, 0.0, 0.1), r)
+    assert no_velocity.in_path and not no_velocity.valid
+    # known velocity but not "moving" (noise): standing, valid clear beside the plan
+    still = assess_estimate(TrajectoryEstimate(True, 3.0, 2.0, 0.1, "", True, 0.0, -0.5, False), r)
+    assert still.valid and not still.on_course
+    # the same velocity once "moving": walks into the robot's way
+    walking = assess_estimate(TrajectoryEstimate(True, 3.0, 2.0, 0.1, "", True, 0.0, -0.5, True), r)
+    assert walking.valid and walking.on_course
+
+
+# --- CourseHysteresis ---
+
+ON = CollisionEstimate(True, True, False, 0.5, 3.0)
+ON_SOON = CollisionEstimate(True, True, False, 0.3, 0.5)
+CLEAR = CollisionEstimate(True, False, False, 2.0, 5.0)
+
+
+def run(h, flags, track_id=1, dt=0.1, t0=0.0):
+    return [h.update(track_id, t0 + i * dt, e).on_course for i, e in enumerate(flags)]
+
+
+def test_short_flicker_is_not_raised():
+    h = CourseHysteresis(raise_s=0.3, clear_s=1.0, imminent_s=1.0)
+    assert run(h, [ON, ON, CLEAR, ON, CLEAR]) == [False] * 5
+
+
+def test_raised_after_holding_then_held_until_clear_long_enough():
+    h = CourseHysteresis(raise_s=0.3, clear_s=0.5, imminent_s=1.0)
+    out = run(h, [ON] * 5 + [CLEAR] * 7)
+    assert out == [False, False, False, True, True] + [True] * 5 + [False, False]
+
+
+def test_imminent_contact_raises_at_once():
+    h = CourseHysteresis(raise_s=0.3, clear_s=1.0, imminent_s=1.0)
+    assert run(h, [ON_SOON]) == [True]
+
+
+def test_unknown_frames_pass_through_and_dont_break_a_run():
+    h = CourseHysteresis(raise_s=0.3, clear_s=1.0, imminent_s=1.0)
+    out = [h.update(1, i * 0.1, e) for i, e in enumerate([ON, UNKNOWN, ON, ON])]
+    assert not out[1].valid and not out[1].on_course
+    assert [e.on_course for e in out] == [False, False, False, True]
+    # a long gap of unknown frames starts the track over
+    assert h.update(1, 2.0, CLEAR).on_course is False
+
+
+def test_hysteresis_merge_keeps_a_flag_and_prune_forgets():
+    h = CourseHysteresis(raise_s=0.0, clear_s=1.0, imminent_s=0.0)
+    run(h, [ON], track_id=7)
+    run(h, [CLEAR], track_id=2)
+    h.merge(7, 2)
+    assert h.update(2, 0.1, CLEAR).on_course  # survivor inherits the raised flag, clears only after clear_s
+    h.prune(set())
+    assert not h.update(2, 0.2, CLEAR).on_course

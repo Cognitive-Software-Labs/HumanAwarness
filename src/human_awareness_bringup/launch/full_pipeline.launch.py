@@ -5,6 +5,7 @@
     ros2 launch human_awareness_bringup full_pipeline.launch.py webcam:=true viewer:=true
     ros2 launch human_awareness_bringup full_pipeline.launch.py image_topic:=/my_robot/camera/color/image_raw
     ros2 launch human_awareness_bringup full_pipeline.launch.py camera_info_topic:=/my_robot/camera/color/camera_info
+    ros2 launch human_awareness_bringup full_pipeline.launch.py camera_info_file:=/path/to/calibration.yaml
     ros2 launch human_awareness_bringup full_pipeline.launch.py record:=true   # save the run for debugging
     ros2 launch human_awareness_bringup full_pipeline.launch.py world_frame:=map ground_frame:=base_link
 
@@ -15,8 +16,11 @@ webcam:=true - on a robot, its camera driver is normally already running.
 
 Head pose and gaze read the lens calibration from the camera_info next to
 image_topic (e.g. /my_robot/camera/color/camera_info) unless
-camera_info_topic is given; with none they fall back to camera_hfov_deg as
-an undistorted pinhole (see docs/context/gaze.md).
+camera_info_topic is given, or from camera_info_file if that is set; with
+none they fall back to camera_hfov_deg as an undistorted pinhole (see
+docs/context/gaze.md). The R1 publishes no camera_info: use
+camera_info_file:=$(ros2 pkg prefix human_gaze)/share/human_gaze/config/r1_camera_info.yaml
+(estimated from its footage, docs/context/trajectory.md "R1 lens").
 
 People's positions (human_trajectory) are placed in world_frame through tf
 (default odom; docs/context/trajectory.md). With webcam:=true there is no tf,
@@ -93,6 +97,12 @@ def generate_launch_description():
             "gaze. Empty: the camera_info next to image_topic.",
         ),
         DeclareLaunchArgument(
+            "camera_info_file",
+            default_value="",
+            description="Calibration YAML (cameracalibrator format) for every stage instead of a camera_info "
+            "topic. For the R1: $(ros2 pkg prefix human_gaze)/share/human_gaze/config/r1_camera_info.yaml.",
+        ),
+        DeclareLaunchArgument(
             "robot_rig_file",
             default_value=os.path.join(get_package_share_directory("human_gaze"), "config", "robot_rig.yaml"),
             description="Your robot's camera height/tilt/offset calibration, passed to the gaze and trajectory stages.",
@@ -136,15 +146,17 @@ def generate_launch_description():
 
     pipeline = GroupAction(
         [SetRemap(src=_DEFAULT_IMAGE_TOPIC, dst=image_topic)]
-        # A global parameter: only human_tracking_node (camera-motion
-        # compensation), head_pose_node, gaze_node and trajectory_node declare it, and a value in their own yaml would
-        # still win.
+        # Global parameters: only human_tracking_node (camera-motion
+        # compensation), head_pose_node, gaze_node, trajectory_node and the
+        # recorder declare them, and a value in their own yaml would still win
+        # (so the stage yamls leave both unset).
         + [
             SetParameter(
-                "camera_info_topic",
-                LaunchConfiguration("camera_info_topic"),
-                condition=IfCondition(NotEqualsSubstitution(LaunchConfiguration("camera_info_topic"), "")),
+                name,
+                LaunchConfiguration(name),
+                condition=IfCondition(NotEqualsSubstitution(LaunchConfiguration(name), "")),
             )
+            for name in ("camera_info_topic", "camera_info_file")
         ]
         + [
             _include(package, launch_file, stage_arguments.get(package))

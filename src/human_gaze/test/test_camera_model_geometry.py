@@ -50,15 +50,43 @@ def person_keypoints(nose, shoulder_half_width=0.2):
     return kps
 
 
+def facing_keypoints(nose, shoulder_half_width=0.2):
+    """Shoulders perpendicular to the line of sight to their midpoint (the
+    person faces the camera), 0.25 m below the nose."""
+    x, y, z = nose
+    mid = np.array([x, y + 0.25, z])
+    sideways = np.cross([0.0, 1.0, 0.0], mid)
+    sideways /= np.linalg.norm(sideways)
+    kps = [(0.0, 0.0, 0.0)] * 17
+    kps[0] = (*project((x, y, z)), 0.9)
+    kps[5] = (*project(mid - sideways * shoulder_half_width), 0.9)
+    kps[6] = (*project(mid + sideways * shoulder_half_width), 0.9)
+    return kps, float(np.linalg.norm(mid))
+
+
 @pytest.mark.parametrize("nose", [(0.0, 0.0, 3.0), (2.5, 0.3, 3.0), (-4.0, -1.0, 2.0), (6.0, 1.5, 2.5)])
-def test_shoulder_width_depth_on_a_fisheye_image(nose):
-    """Up to ~70 deg off-axis. A pinhole reading of the same pixels is far off."""
-    distance_m, method = estimate_distance_m(person_keypoints(nose), FISHEYE, 1.1, 0.0)
+def test_shoulder_width_range_on_a_fisheye_image(nose):
+    """A person facing the camera, up to ~70 deg off-axis: the range to the
+    shoulders is exact. The old z = 1 plane span read it cos(theta) short,
+    and a pinhole reading of the same pixels is far off."""
+    kps, true_range = facing_keypoints(nose)
+    distance_m, method = estimate_distance_m(kps, FISHEYE, 1.1, 0.0)
     assert method == "shoulder_width"
-    assert distance_m == pytest.approx(nose[2], rel=1e-6)
+    assert distance_m == pytest.approx(true_range, rel=1e-6)
     if nose[0] > 2.0:
-        pinhole_m, _ = estimate_distance_m(person_keypoints(nose), intrinsics_from_hfov(W, H, HFOV), 1.1, 0.0)
-        assert abs(pinhole_m - nose[2]) > 0.2 * nose[2]
+        pinhole_m, _ = estimate_distance_m(kps, intrinsics_from_hfov(W, H, HFOV), 1.1, 0.0)
+        assert abs(pinhole_m - true_range) > 0.2 * true_range
+
+
+@pytest.mark.parametrize("nose", [(2.5, 0.3, 3.0), (6.0, 1.5, 2.5)])
+def test_shoulder_width_is_never_too_close(nose):
+    """Shoulders parallel to the image plane (the person turned away from
+    the camera): the range comes out too long, never too short - a smaller
+    robot cone, not a false "aware"."""
+    x, y, z = nose
+    true_range = math.dist((0, 0, 0), (x, y + 0.25, z))
+    distance_m, _ = estimate_distance_m(person_keypoints(nose), FISHEYE, 1.1, 0.0)
+    assert true_range <= distance_m <= true_range * 3.5
 
 
 @pytest.mark.parametrize("depth_m", [1.5, 3.0, 6.0])
@@ -105,8 +133,10 @@ def test_angle_to_an_offset_robot_off_centre_on_a_fisheye_image(make_pipeline, n
     robot centre 0.5 m below the camera. theta is the true 3D angle between
     'toward the camera' and 'toward the robot' at the person's real position."""
     pipeline = make_pipeline(camera_offset_down_m=0.5)
-    result = run(pipeline, person_keypoints(nose), 0.0, 0.0, FISHEYE)
-    p = np.array(nose)
+    kps, shoulder_range = facing_keypoints(nose)
+    result = run(pipeline, kps, 0.0, 0.0, FISHEYE)
+    # placed along the nose's ray at the shoulders' range
+    p = np.array(nose) / np.linalg.norm(nose) * shoulder_range
     robot = np.array([0.0, 0.5, 0.0])
     expected = angle_between_deg(-p, robot - p)
     assert result.gaze_robot_deg == pytest.approx(0.0, abs=1e-6)
@@ -154,12 +184,14 @@ def test_hfov_fallback_distance_tiers_equal_the_old_pinhole_formulas():
     assert ground_plane_distance_m(v, model, h, pitch, ankle_u=width / 2) == pytest.approx(old, rel=1e-12)
     assert ground_plane_distance_m(v, model, h, pitch) == pytest.approx(old, rel=1e-12)
 
-    # Shoulder width, old formula: prior * fx / pixel width.
+    # Shoulder width: now the range from the angle between the two rays
+    # (was prior * fx / pixel width, a depth) - same thing for a small span
+    # near the image centre.
     kps = [(0.0, 0.0, 0.0)] * 17
-    kps[5], kps[6] = (100.0, 200.0, 0.9), (180.0, 215.0, 0.9)
+    kps[5], kps[6] = (width / 2 - 40.0, height / 2, 0.9), (width / 2 + 40.0, height / 2, 0.9)
     d, method = estimate_distance_m(kps, model, h, pitch)
     assert method == "shoulder_width"
-    assert d == pytest.approx(0.40 * fx / math.hypot(80.0, 15.0), rel=1e-12)
+    assert d == pytest.approx(0.40 * fx / 80.0, rel=1e-3)
 
     # Height, old formula: prior * fy / bbox height - with or without the box corners.
     d_xyxy, _ = estimate_distance_m([], model, h, pitch, bbox_height_px=300.0, bbox_xyxy=(50.0, 90.0, 150.0, 390.0))

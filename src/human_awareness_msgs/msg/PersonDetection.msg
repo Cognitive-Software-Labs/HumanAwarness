@@ -91,9 +91,12 @@ float32 velocity_std_mps    # 1-sigma of each velocity component (fit over traj_
 # Collision course with the robot (G4, human_trajectory): this person's
 # motion against the robot's planned path (or its own motion without one,
 # see PersonDetectionArray.robot_motion_source) over collision_horizon_s.
-# Valid only on frames with both a position and a velocity; otherwise unknown.
+# collision_valid: on_collision_course / min_separation_m / time_to_min_separation_s
+# are known - needs a position and a velocity (before the velocity is known, only
+# a person already on course standing still). in_robot_path needs only a position:
+# meaningful whenever position_valid and robot_motion_source is "path".
 bool collision_valid
-bool on_collision_course          # predicted to come within the collision clearance within the horizon
+bool on_collision_course          # predicted to come within the collision clearance within the horizon (steadied per track)
 bool in_robot_path                # inside the planned path's corridor ahead of the robot now (needs a path)
 float32 min_separation_m          # smallest predicted person-robot distance within the horizon
 float32 time_to_min_separation_s  # when that happens, seconds from this message's stamp

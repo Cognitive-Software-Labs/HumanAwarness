@@ -152,16 +152,11 @@ trajectory code (`TrajectoryTracker`, `keypoints_measurement`,
 `--camera-info-file` for a lens model other than the `--camera-hfov-deg`
 pinhole).
 
-- **The R1 lens model is wrong, and it doubles every R1 distance.** The
-  image is plainly fisheye (146° HFOV by spec), but without a camera_info
-  everything runs on the 70° pinhole fallback. Two people seated ~2 m from
-  the camera (feet near the bottom edge) came out at 4.6-4.7 m. An
-  equidistant 146° model (a guess, not a calibration) puts them at
-  2.2-2.3 m, and the background walkers' ranges stop overshooting 15 m
-  (positioned 3-9% -> 44-86% of their frames). Gaze's `distance_m` (robot
-  cone) has the same error. **Calibrate the R1 camera** (`cameracalibrator`
-  with the fisheye model, publish `camera_info` or set `camera_info_file`)
-  before trusting any R1 distance, velocity or collision flag.
+- **The R1 lens model was wrong, and it doubled every R1 distance.** The
+  image is plainly fisheye (146° HFOV by spec), but the R1 publishes no
+  camera_info, so everything ran on the 70° pinhole fallback. Two people
+  seated ~2 m from the camera (feet near the bottom edge) came out at
+  4.6-4.8 m. Fixed with an estimated lens model, see "R1 lens" below.
 - Positions of seated people are stable (frame-to-frame step median
   1.5-3 cm).
 - Velocity noise on seated people, clip `122231` (both seated
@@ -177,6 +172,126 @@ pinhole).
   `camera_offset_*` signs backwards (robot_rig.yaml: + = robot centre
   right of / below / in front of the camera); it now goes through the
   static pose, pitch included.
+
+## R1 lens (estimated, 2026-12-14)
+
+`src/human_gaze/config/r1_camera_info.yaml`: equidistant fisheye, f = 530
+px, k1 = -0.04, centre at the image centre, for the 1280x720 stream - about
+141° horizontal FOV. Pass it as `camera_info_file:=` to
+`full_pipeline.launch.py` (every stage gets it) or `--camera-info-file` to
+the video scripts. It is an estimate, not a calibration: replace it with a
+checkerboard calibration (`cameracalibrator --fisheye`) when the robot is
+available.
+
+How it was found (plumb-line method, no robot needed): 25 frames from 6 R1
+runs were re-rendered as a perspective image under each candidate lens;
+the right model makes the room's straight edges (walls, desks, monitors,
+door frames) straight, so the candidate with the most long straight
+segments (OpenCV LSD, > 80 px) wins.
+
+| model | long straight lines per frame |
+|---|---|
+| 70° pinhole fallback (what ran live) | 1830 |
+| equidistant f 520-560, k1 -0.08..0 | 8700-9130 |
+| equisolid f 540 | 8917 |
+| stereographic (best) | lower |
+
+The optimum is flat over f 520-560 with k1 trading off against f (about
++-4% on angles near the edge), and moving the centre by up to 40 px
+changes the score by < 1%. Checked by eye on the straightened frames.
+
+Effect on the two labeled R1 clips (replayed with the same code, only the
+lens changed):
+
+| | pinhole 70° | estimated fisheye |
+|---|---|---|
+| seated people's floor distance (median) | 4.6-4.8 m | 2.3-2.4 m |
+| background walkers positioned | 2-9% of frames | 9-50% |
+| gaze `distance_m`, seated people | 4.5-5.0 m | 2.7-3.0 m |
+| "far" (> 15 m) rejections | 2821 / 6366 | 1673 / 4308 |
+| looking precision / recall, 122749 | 0.647 / 0.935 | 0.637 / 0.935 |
+| looking precision / recall, 122231 | 0.083 / 0.692 | 0.078 / 0.769 |
+
+**The R1 head is tilted ~25° down, not level.** `robot_rig.yaml` had
+`camera_pitch_deg: 0`. Background walkers' ankle rays then sat only 1-4°
+below the horizon (median 13.8 m, implied eye height 6.6 m). Where the
+room's vertical edges converge in the straightened image gives the tilt
+directly: 22.7-26.8° down in 7 of 8 runs (median ~25°, roll within +-2°;
+one run 8.6° with 10° roll, so the head does move between runs), horizon
+at rows ~110-150 of 720. The lens fit itself doesn't depend on tilt (a
+tilted camera still sees straight lines straight); a principal point
+~120 px above centre with no tilt would explain the walkers almost as
+well, but would show as ~13° of convergence, not 25°. `robot_rig.yaml`
+now says 25°; with tf the trajectory stage takes the live tilt from tf.
+The distance/score tables above are at pitch 0 and so still too long:
+see "Real footage, pitch 25°" below once rerun.
+
+**The shoulder-width tier was wrong off-axis**, which the wide lens
+exposed: it took depth = prior / (shoulder span on the z = 1 plane), exact
+only for shoulders parallel to the image plane. A person facing the camera
+at angle theta off-axis spans sec^2(theta) as much there, so the depth came
+out cos(theta) short - 3x at 70°. A background walker at the image edge,
+really ~8 m away, came out 0.5-1.3 m in front of the robot (192 of 2197
+positioned frames of the walkers under 4 m, all this tier). Gaze's
+`distance_estimator` now takes the range from the angle between the two
+shoulder rays, `prior / (2 tan(angle / 2))`, placed along the viewing ray:
+exact for a person facing the camera, and since nothing subtends more than
+when it faces the camera, never too short for any orientation (too long at
+worst, which shrinks the robot cone toward "unknown"). The same fix in
+`human_trajectory`'s `geometry.py`: see below.
+
+## Refinements after the R1 lens/tilt fix (2026-12-20)
+
+Measured at pitch 25 on R1 runs 122231, 122749, 145903, 131459 (outputs in
+`test_output/eval_20261214_geomagent/`).
+
+- **Shoulder-width tier: range from the angle between the shoulder rays**
+  (`shoulder_point`), on the bisecting ray - exact off-axis on the fisheye
+  (the old z = 1 span read 3 m as 1.23 m at 65°). **Height tier**: from
+  the difference of the top and bottom rays' tan-elevation in the ground
+  frame - exact for any lens and any camera tilt.
+- **New `torso` tier**, between ground_plane and shoulder width: the
+  vertical shoulder-mid -> hip-mid span against `torso_length_prior_m`
+  (0.52 m; 0 = off), `torso_range_sigma_frac` 0.12. It doesn't change when
+  a person turns. On walkers, torso range / ankle range had median
+  0.94-0.97 (IQR 0.84-1.01); shoulder width 1.36-1.57 with a 95th
+  percentile of 8x. The "approach" at 122749 frames ~1395-1425 was this:
+  a man behind the chairs turning to face the camera read as walking 5.2
+  -> 2.3 m on shoulder width; on torso he stays at 1.6-1.9 m.
+- **Seated posture** (`posture.py`): per frame, seated / standing /
+  unknown from the legs - thigh/shank vertical extent (tan-elevation in
+  the ground frame, the lower leg; walkers 0.90-1.36, seated 0.06-0.45,
+  robust to +-25° tilt error) and the knee bend in the image (walkers
+  never over 36°, seated median 50-100°). A track is seated when seated
+  frames reach `seated_min_frames` (3), are at least `seated_min_fraction`
+  (0.5) of the frames in `posture_window_s` (1 s) and outnumber standing
+  ones. Seated = never "moving" (no heading, not extrapolated); velocity
+  is still reported. Walkers on 4 runs: 0 of ~13k frames classed seated.
+  The real stand-up-and-walk in 122749 (~1205-1245) keeps its heading
+  from frame 1218.
+- **`in_robot_path` from position alone**: decided whenever there is a
+  position (meaningful with a plan). With the velocity still unknown the
+  person is checked as if standing: a hit counts as on course, a miss
+  stays unknown, never "clear".
+- **Steadied collision flag** (`CourseHysteresis`): raised after the
+  per-frame flag holds `collision_raise_s` (0.3 s), cleared after
+  `collision_clear_s` (0.5 s) clear; a contact predicted sooner than
+  `collision_imminent_s` (2.5 s) is raised at once, so a delayed raise
+  still leaves >= 2.2 s. Unknown frames neither raise nor clear.
+
+Before -> after on the seated people (flags = frames): 122231 heading
+117 -> 1 and 18 -> 0, flags 11 -> 7 (the rest: 0.6 m from the robot, a
+correct flag) and 2 -> 0; 122749 heading 447 -> 330 and 184 -> 66, flags
+87 -> 38 (the rest: 0.9-1.0 m from the robot, drifting closer) and 30 ->
+0. Walkers' max speed 2.4-2.9 -> 0.9-1.8 m/s; "far" rejections 43/39 ->
+0/0, jumps 42/54 -> 2/0. Pitch 0 -> 25 alone moved the seated people from
+2.6-3.0 m to 1.1-1.5 m and walkers from 10-13 m to 2.8-3.7 m (positioned
+9-51% -> 98-100% of frames).
+
+Open: shoulders-only people (hips hidden) still use shoulder width; the
+posture thresholds come from 4 R1 runs (stairs, wide fisheye edges not
+tested); hysteresis and the standing check have only seen a static robot;
+`seated` is not in the message yet (availability will want it).
 
 ## Design decisions
 

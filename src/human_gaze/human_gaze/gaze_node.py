@@ -72,6 +72,8 @@ class GazeNode(Node):
         self.declare_parameter("peripheral_buffer_deg", 5.0)
         self.declare_parameter("head_only_extra_deg", 35.0)
         self.declare_parameter("head_only_max_below_deg", 30.0)
+        self.declare_parameter("head_only_max_total_deg", 45.0)
+        self.declare_parameter("head_only_requires_face", True)
         self.declare_parameter("shoulder_width_prior_m", 0.40)
         self.declare_parameter("person_height_prior_m", 1.70)
         self.declare_parameter("camera_offset_right_m", 0.0)
@@ -114,6 +116,8 @@ class GazeNode(Node):
             peripheral_buffer_deg=self.get_parameter("peripheral_buffer_deg").value,
             head_only_extra_deg=self.get_parameter("head_only_extra_deg").value,
             head_only_max_below_deg=self.get_parameter("head_only_max_below_deg").value,
+            head_only_max_total_deg=self.get_parameter("head_only_max_total_deg").value,
+            head_only_requires_face=self.get_parameter("head_only_requires_face").value,
             shoulder_width_prior_m=self.get_parameter("shoulder_width_prior_m").value,
             person_height_prior_m=self.get_parameter("person_height_prior_m").value,
             camera_offset_right_m=self.get_parameter("camera_offset_right_m").value,

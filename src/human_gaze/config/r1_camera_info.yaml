@@ -1,0 +1,35 @@
+# Unitree R1 head camera as streamed (1280x720), ESTIMATED from the recorded
+# R1 runs - not a checkerboard calibration. Replace with a real one
+# (`ros2 run camera_calibration cameracalibrator --fisheye ...`) when the
+# robot is available.
+#
+# How: plumb-line search (docs/context/trajectory.md, "R1 lens"). 25 frames
+# from 6 runs were re-rendered as a perspective image under each candidate
+# lens model; the model that makes the most long straight lines (walls,
+# desks, monitors) wins. Equidistant fisheye, optical centre at the image
+# centre: ~4.9x more straight-line length than the 70 deg pinhole fallback.
+# The fit is flat over f 520-560 px with k1 -0.08..0 (they trade off), i.e.
+# about +-4% on angles near the edge; ~141 deg horizontal FOV (spec: 146).
+#
+# Use: camera_info_file:=<this file> on full_pipeline.launch.py (all
+# stages), or --camera-info-file on the video scripts.
+image_width: 1280
+image_height: 720
+camera_name: unitree_r1_head_estimated
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [530.0, 0.0, 640.0, 0.0, 530.0, 360.0, 0.0, 0.0, 1.0]
+distortion_model: equidistant
+distortion_coefficients:
+  rows: 1
+  cols: 4
+  data: [-0.04, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [530.0, 0.0, 640.0, 0.0, 0.0, 530.0, 360.0, 0.0, 0.0, 0.0, 1.0, 0.0]

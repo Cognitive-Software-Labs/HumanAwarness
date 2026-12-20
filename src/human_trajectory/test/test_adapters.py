@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 
 from human_head_pose.camera_model import CameraIntrinsics
-from human_trajectory.adapters import detection_measurement, fill_detection
+from human_trajectory.adapters import detection_measurement, detection_posture, fill_collision, fill_detection
+from human_trajectory.collision import CollisionEstimate
+from human_trajectory.posture import SEATED, PostureParams
 from human_trajectory.geometry import GROUND_PLANE, NoiseModel, Transform, rotation_from_quaternion, static_camera_pose
 from human_trajectory.trajectory import TrajectoryEstimate
 
@@ -40,3 +42,19 @@ def test_fill_detection():
     assert (d.position_x, d.position_y, d.speed_mps, d.heading_deg) == (1.0, 2.0, 1.0, pytest.approx(90.0))
     fill_detection(d, TrajectoryEstimate())
     assert not d.position_valid and d.speed_mps == 0.0 and d.position_method == ""
+
+
+def test_detection_posture_seated_and_lost():
+    d = det()
+    for i, (x, y) in {5: (280, 200), 6: (360, 200), 11: (290, 300), 12: (350, 300), 13: (220, 300), 15: (220, 400)}.items():
+        d.keypoints[i] = SimpleNamespace(x=float(x), y=float(y), confidence=0.9)
+    assert detection_posture(d, CAM, static_camera_pose(1.0, 0.0), PostureParams()) == SEATED  # knee bent 90 deg
+    d.state = "LOST_KALMAN"
+    assert detection_posture(d, CAM, static_camera_pose(1.0, 0.0), PostureParams()) == ""
+
+
+def test_fill_collision_in_path_without_a_course():
+    d = SimpleNamespace()
+    fill_collision(d, CollisionEstimate(in_path=True))
+    assert d.in_robot_path and not d.collision_valid and not d.on_collision_course
+    assert d.min_separation_m == 0.0

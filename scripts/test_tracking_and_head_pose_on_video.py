@@ -134,6 +134,10 @@ def main():
     parser.add_argument("--shoulder-width-prior-m", type=float, default=0.40)
     parser.add_argument("--person-height-prior-m", type=float, default=1.70)
     parser.add_argument(
+        "--head-only-max-total-deg", type=float, default=45.0,
+        help="cap on the whole head-only allowance (cone + buffer + extra) - see human_gaze.yaml",
+    )
+    parser.add_argument(
         "--head-only-max-below-deg", type=float, default=30.0,
         help="head-only frames looking more than this below the robot (phone, table) never count as "
         "sees_robot - see docs/context/gaze.md",
@@ -291,6 +295,7 @@ def main():
                     robot_radius_m=args.robot_radius_m, theta_contact_deg=args.theta_contact_deg,
                     peripheral_buffer_deg=args.peripheral_buffer_deg, head_only_extra_deg=args.head_only_extra_deg,
                     head_only_max_below_deg=args.head_only_max_below_deg,
+                    head_only_max_total_deg=args.head_only_max_total_deg,
                 )
 
             sees_robot = geometric is not None and geometric.sees_robot

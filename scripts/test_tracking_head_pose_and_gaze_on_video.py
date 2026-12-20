@@ -54,7 +54,16 @@ from human_tracking.track import ACTIVE, LOST_KALMAN
 from human_tracking.tracker import Tracker
 from human_trajectory import collision
 from human_trajectory.adapters import keypoints_measurement
-from human_trajectory.geometry import GROUND_PLANE, HEIGHT, SHOULDER_WIDTH, NoiseModel, Transform, static_camera_pose
+from human_trajectory.geometry import (
+    GROUND_PLANE,
+    HEIGHT,
+    SHOULDER_WIDTH,
+    TORSO,
+    NoiseModel,
+    Transform,
+    static_camera_pose,
+)
+from human_trajectory.posture import PostureParams, leg_evidence
 from human_trajectory.trajectory import TrajectoryTracker
 from human_visualization.overlay import PersonOverlay, draw_person
 
@@ -116,6 +125,28 @@ def main():
     parser.add_argument("--person-radius-m", type=float, default=0.25)
     parser.add_argument("--collision-margin-m", type=float, default=0.2)
     parser.add_argument("--collision-horizon-s", type=float, default=5.0)
+    parser.add_argument(
+        "--collision-raise-s", type=float, default=0.3,
+        help="on_collision_course must hold this long before it is raised (trajectory_node's collision_raise_s)",
+    )
+    parser.add_argument("--collision-clear-s", type=float, default=0.5, help="...and be clear this long to clear")
+    parser.add_argument("--collision-imminent-s", type=float, default=2.5, help="contact sooner than this: raised at once")
+    parser.add_argument(
+        "--torso-length-prior-m", type=float, default=0.52,
+        help="shoulder-to-hip height for the trajectory's torso distance tier; 0 = tier off",
+    )
+    parser.add_argument(
+        "--seated-min-frames", type=int, default=3,
+        help="seated leg frames within the last second that stop a person counting as moving; 0 = posture gate off",
+    )
+    parser.add_argument(
+        "--head-only-without-face", action="store_true",
+        help="let head-only frames count as looking even when MediaPipe found no face (head_only_requires_face false)",
+    )
+    parser.add_argument(
+        "--head-only-max-total-deg", type=float, default=45.0,
+        help="cap on the whole head-only allowance (cone + buffer + extra) - see human_gaze.yaml",
+    )
     parser.add_argument(
         "--head-only-max-below-deg", type=float, default=30.0,
         help="head-only frames looking more than this below the robot (phone, table) never count as "
@@ -186,6 +217,8 @@ def main():
         peripheral_buffer_deg=args.peripheral_buffer_deg,
         head_only_extra_deg=args.head_only_extra_deg,
         head_only_max_below_deg=args.head_only_max_below_deg,
+        head_only_max_total_deg=args.head_only_max_total_deg,
+        head_only_requires_face=not args.head_only_without_face,
         head_upscaler=(CropUpscaler(os.path.expanduser(args.head_upscaler), device=args.upscaler_device)
                        if args.head_upscaler else None),
         camera_offset_right_m=args.camera_offset_right_m,
@@ -216,13 +249,17 @@ def main():
     cap.release()
 
     # Trajectory (G1-G4) on a static rig, as trajectory_node with world_frame:=none.
-    trajectory = None if args.no_trajectory else TrajectoryTracker()
+    trajectory = None if args.no_trajectory else TrajectoryTracker(seated_min_frames=args.seated_min_frames)
+    course_hysteresis = collision.CourseHysteresis(
+        raise_s=args.collision_raise_s, clear_s=args.collision_clear_s, imminent_s=args.collision_imminent_s,
+    )
+    posture_params = PostureParams()
     camera_model = (
         load_camera_info_yaml(args.camera_info_file).scaled_to(width, height) if args.camera_info_file else None
     )
     traj_intrinsics = camera_model or intrinsics_from_hfov(width, height, args.camera_hfov_deg)
     traj_pose = static_camera_pose(args.camera_height_m, args.camera_pitch_deg)
-    traj_noise = NoiseModel(range_sigma_frac={GROUND_PLANE: 0.05, SHOULDER_WIDTH: 0.15, HEIGHT: 0.20})
+    traj_noise = NoiseModel(range_sigma_frac={GROUND_PLANE: 0.05, TORSO: 0.12, SHOULDER_WIDTH: 0.15, HEIGHT: 0.20})
     static_robot = collision.RobotMotion(
         traj_pose.apply([args.camera_offset_right_m, args.camera_offset_down_m, args.camera_offset_forward_m])[:2],
         np.zeros(2), None, collision.STATIC,
@@ -389,19 +426,19 @@ def main():
         if trajectory is not None:
             for young_id, survivor_id in tracker.merged_ids.items():
                 if young_id not in published_ids and trajectory.merge(young_id, survivor_id):
+                    course_hysteresis.merge(young_id, survivor_id)
                     traj_merges.append((frame_count, young_id, survivor_id))
             for t, _overlay, _row in pending_rows:
-                measurement = None
+                measurement, posture = None, ""
                 if t.state == ACTIVE:
                     measurement = keypoints_measurement(
                         t.last_keypoints, t.kalman.bbox, traj_intrinsics, traj_pose, Transform.identity(),
-                        traj_noise, 0.40, 1.70, 0.3,
+                        traj_noise, 0.40, 1.70, 0.3, args.torso_length_prior_m,
                     )
-                est = trajectory.update(t.track_id, timestamp_s, measurement)
-                course = collision.UNKNOWN
-                if est.position_valid and est.velocity_valid:
-                    velocity = (est.vx, est.vy) if est.moving else (0.0, 0.0)
-                    course = collision.assess((est.x, est.y), velocity, est.std_m, static_robot, **collision_args)
+                    posture = leg_evidence(t.last_keypoints, traj_intrinsics, traj_pose.rotation, posture_params)
+                est = trajectory.update(t.track_id, timestamp_s, measurement, posture)
+                raw_course = collision.assess_estimate(est, static_robot, **collision_args)
+                course = course_hysteresis.update(t.track_id, timestamp_s, raw_course)
                 traj_rows[t.track_id] = {
                     "position_xy": [round(est.x, 3), round(est.y, 3)] if est.position_valid else None,
                     "position_std_m": round(est.std_m, 3) if est.position_valid else None,
@@ -409,11 +446,15 @@ def main():
                     "velocity_xy": [round(est.vx, 3), round(est.vy, 3)] if est.velocity_valid else None,
                     "velocity_std_mps": round(est.velocity_std_mps, 3) if est.velocity_valid else None,
                     "heading_deg": round(float(np.degrees(est.heading_rad)), 1) if est.heading_valid else None,
+                    "seated": est.seated if est.position_valid else None,
                     "on_collision_course": course.on_course if course.valid else None,
+                    "raw_on_collision_course": raw_course.on_course if raw_course.valid else None,
+                    "in_robot_path": course.in_path if est.position_valid else None,
                     "min_separation_m": round(course.min_separation_m, 2) if course.valid else None,
                     "time_to_min_separation_s": round(course.time_to_min_s, 1) if course.valid else None,
                 }
             trajectory.prune(published_ids)
+            course_hysteresis.prune(published_ids)
 
         for t, overlay, row in pending_rows:
             estimate = estimates[t.track_id]

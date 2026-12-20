@@ -48,9 +48,10 @@ def person_position_camera_frame(
     reconstructed differently depending on what `distance_method`
     (`distance_estimator.estimate_distance_m`) actually measured:
 
-    - `"ground_plane"`'s distance is a true straight-line (euclidean)
-      distance along the viewing ray - scale the unit ray by it directly.
-    - `"shoulder_width"`/`"height"`'s distance is a depth (forward/z)
+    - `"ground_plane"`'s and `"shoulder_width"`'s distance is a true
+      straight-line (euclidean) distance along the viewing ray - scale the
+      unit ray by it directly.
+    - `"height"`'s distance is a depth (forward/z)
       estimate from focal-length/known-size triangulation - the standard
       approximation for monocular size-based distance (treats apparent
       size as governed by z-distance alone, ignoring the small additional
@@ -62,7 +63,7 @@ def person_position_camera_frame(
     decision can compare the person's position against the robot's own
     position - not the camera's - once they differ (`camera_model.
     CameraRobotOffset` below)."""
-    if distance_method == "ground_plane":
+    if distance_method in ("ground_plane", "shoulder_width"):
         return pixel_ray_camera_frame(u, v, intrinsics) * distance_m
     x, y = intrinsics.normalized(u, v)
     return np.array([x * distance_m, y * distance_m, distance_m], dtype=np.float64)

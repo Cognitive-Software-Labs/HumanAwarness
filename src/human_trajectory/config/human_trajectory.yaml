@@ -4,7 +4,8 @@ trajectory_node:
     trajectory_topic: human_trajectory/people
     image_topic: /camera/image_raw  # not subscribed: only locates the camera_info next to it
     camera_hfov_deg: 70.0  # pinhole fallback until a camera_info arrives - keep equal to human_gaze.yaml / human_head_pose.yaml
-    camera_info_file: ""  # calibration YAML instead of the camera_info topic (see human_gaze.yaml)
+    # camera_info_file - calibration YAML instead of the camera_info topic (see human_gaze.yaml);
+    # not set here so full_pipeline.launch.py camera_info_file:=... reaches this node.
     image_is_rectified: false
 
     # --- Frames (G1, docs/context/trajectory.md) ---
@@ -18,14 +19,16 @@ trajectory_node:
     camera_frame: ""  # "" = the detections' header.frame_id (the camera image's)
     tf_timeout_s: 0.05  # how long to wait for tf at a frame's stamp
 
-    # --- Distance tiers: ankle on the floor, then shoulder width, then height ---
+    # --- Distance tiers: ankle on the floor, then torso length, then shoulder width, then height ---
     min_keypoint_conf: 0.3
     shoulder_width_prior_m: 0.40
     person_height_prior_m: 1.70
+    torso_length_prior_m: 0.52  # shoulder-to-hip height: the "torso" tier, before shoulder width (0 = off)
 
     # --- Measurement noise (G2): range is much worse than bearing ---
     ground_plane_range_sigma_frac: 0.05  # 1-sigma range error / range, ankle tier
     ground_plane_pitch_sigma_deg: 1.0  # camera tilt error; range error ~ range^2 / height * this
+    torso_range_sigma_frac: 0.12  # R1 footage: torso / ankle range IQR 0.84-1.01
     shoulder_width_range_sigma_frac: 0.15  # real shoulder widths spread ~+-15% around the prior, more when turned
     height_range_sigma_frac: 0.20
     bearing_sigma_deg: 2.0  # across-ray error (keypoint jitter, calibration)
@@ -42,6 +45,19 @@ trajectory_node:
     max_speed_mps: 3.0  # a faster window velocity is not a person (keypoint drift): velocity unknown
     max_gap_s: 1.0  # unmeasured for longer: restart the track's filter where they reappear
 
+    # --- Seated people are not walking (posture.py) ---
+    # A seated person's ankles shift (legs crossed, stretched) and move the floor point:
+    # read as slow walking. Per frame the legs give seated / standing / unknown evidence;
+    # a track whose last posture_window_s is mostly seated is never "moving" (no heading,
+    # not extrapolated by the collision check). Velocity is still reported.
+    seated_thigh_shank_ratio: 0.6  # thigh / shank vertical extent under this = seated (R1 walkers >= 0.90, seated 0.06-0.45)
+    standing_thigh_shank_ratio: 0.8  # ...at or over this (and a straight knee) = standing
+    seated_knee_bend_deg: 45.0  # knee bent this much in the image = seated (walkers never over 36)
+    standing_knee_bend_deg: 25.0
+    posture_window_s: 1.0
+    seated_min_frames: 3  # seated frames in the window needed; 0 = posture gate off
+    seated_min_fraction: 0.5  # ...and at least this share of the window's frames (hidden legs = unknown, not seated)
+
     # --- Plausibility (G3) ---
     max_distance_m: 15.0  # farther from the camera: rejected
     max_jump_m: 2.0  # farther from where the filter expected them, and ...
@@ -49,7 +65,7 @@ trajectory_node:
     reset_after_rejections: 3  # this many rejections in a row that agree with each other restart the filter there
 
     # --- Collision course (G4) ---
-    # Each person with a position and velocity is extrapolated over the horizon
+    # Each person with a position (and velocity, if known) is extrapolated over the horizon
     # against the robot's future motion: along the planned path (nav_msgs/Path)
     # while a fresh one exists, else the robot's own velocity (tf), else (no tf)
     # a robot standing at the static rig's position. On course = the predicted
@@ -65,5 +81,11 @@ trajectory_node:
     stop_speed_mps: 0.15  # slower = standing still, not extrapolated (design doc's stop_speed_mps)
     path_speed_floor_mps: 0.3  # robot speed assumed along a plan while it is (still) standing
     robot_velocity_window_s: 0.5  # robot velocity = its displacement in tf over this window
+    # in_robot_path needs only a position; on_collision_course needs the velocity too (until it
+    # is known, only a person already on course standing still is flagged; otherwise unknown).
+    # The flag is steadied per track_id:
+    collision_raise_s: 0.3  # raised once the per-frame flag has held this long ...
+    collision_clear_s: 0.5  # ... cleared once it has been clear this long (bridges 1-4 frame gaps at ~10 Hz)
+    collision_imminent_s: 2.5  # predicted contact sooner than this: raised at once (a delayed raise still leaves >= 2.2 s)
     # robot_radius_m and (static rig only) camera_offset_right_m / camera_offset_forward_m
     # come from human_gaze's robot_rig.yaml.

@@ -90,13 +90,16 @@ def _iris_position_between_corners(
     return ((iris[0] - left_x) * dx + (iris[1] - left_y) * dy) / length_sq
 
 
+NO_FACE = "no face"  # the one reason gaze_pipeline branches on (head_only_requires_face)
+
+
 @dataclass
 class EyeGazeGateResult:
     """Everything downstream (the gaze model, the fixation/filter stage)
     needs from one frame's gating pass."""
 
     passed: bool
-    reason: str  # why gating failed, or "ok" - for diagnostics/display, not branching on
+    reason: str  # why gating failed, or "ok" - for diagnostics/display; only NO_FACE is branched on
     face_bbox_xyxy: tuple[float, float, float, float] | None = None
     eye_width_px: float = 0.0
     ear: float = 0.0
@@ -140,7 +143,7 @@ class MediaPipeGate:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
         result = self._landmarker.detect(mp_image)
         if not result.face_landmarks:
-            return EyeGazeGateResult(passed=False, reason="no face")
+            return EyeGazeGateResult(passed=False, reason=NO_FACE)
 
         landmarks = result.face_landmarks[0]
         xs = [p.x * w for p in landmarks]

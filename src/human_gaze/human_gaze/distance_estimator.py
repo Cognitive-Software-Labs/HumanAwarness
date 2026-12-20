@@ -11,7 +11,9 @@ whenever it's available.
 
 import math
 
-from human_gaze.camera_model import CameraIntrinsics
+import numpy as np
+
+from human_gaze.camera_model import CameraIntrinsics, pixel_ray_camera_frame
 
 _LEFT_ANKLE, _RIGHT_ANKLE = 15, 16
 _LEFT_SHOULDER, _RIGHT_SHOULDER = 5, 6
@@ -78,6 +80,31 @@ def normalized_length(p1: tuple[float, float], p2: tuple[float, float], intrinsi
     return math.hypot(x1 - x2, y1 - y2)
 
 
+def angular_size_range_m(
+    p1: tuple[float, float], p2: tuple[float, float], real_size_m: float, intrinsics: CameraIntrinsics
+) -> float | None:
+    """Straight-line range to an object of real size `real_size_m` whose ends
+    are at pixels p1, p2, from the angle between their rays:
+    `real_size / (2 tan(angle / 2))`, exact when the object is perpendicular
+    to the line of sight (shoulders facing the camera).
+
+    Not the z = 1 plane span (`normalized_length`): that is exact only for an
+    object parallel to the image plane, and a person facing the camera at
+    angle theta off-axis spans sec^2(theta) as much there, so the depth came
+    out cos(theta) too short - 3x at 70 deg on a fisheye. An object can't
+    subtend more than when it faces the camera, so this range is never too
+    short for any orientation: at worst too long, which shrinks the robot's
+    cone (toward "unknown", not toward a false "aware")."""
+    r1 = pixel_ray_camera_frame(p1[0], p1[1], intrinsics)
+    r2 = pixel_ray_camera_frame(p2[0], p2[1], intrinsics)
+    if not (np.all(np.isfinite(r1)) and np.all(np.isfinite(r2))):
+        return None
+    angle = math.acos(max(-1.0, min(1.0, float(np.dot(r1, r2)))))
+    if angle <= 0.0 or angle >= math.pi:
+        return None
+    return real_size_m / (2.0 * math.tan(angle / 2.0))
+
+
 def estimate_distance_m(
     keypoints: list[tuple[float, float, float]],
     intrinsics: CameraIntrinsics,
@@ -92,6 +119,10 @@ def estimate_distance_m(
     """Returns `(distance_m, method)` - `method` is one of "ground_plane",
     "shoulder_width", "height", or "none", so callers/diagnostics can tell
     which tier actually fired rather than only seeing the final number.
+
+    "ground_plane" and "shoulder_width" give the straight-line range along
+    the viewing ray; "height" a forward depth (a standing person is vertical,
+    so parallel to the image plane vertically for a near-level camera).
 
     The height tier measures the box's top-to-bottom span (at its centre
     column) through the camera model when `bbox_xyxy` is given; with only
@@ -108,8 +139,7 @@ def estimate_distance_m(
     if max(_LEFT_SHOULDER, _RIGHT_SHOULDER) < len(keypoints):
         left, right = keypoints[_LEFT_SHOULDER], keypoints[_RIGHT_SHOULDER]
         if left[2] >= min_keypoint_conf and right[2] >= min_keypoint_conf:
-            width = normalized_length((left[0], left[1]), (right[0], right[1]), intrinsics)
-            d = size_based_distance_m(width, shoulder_width_prior_m, 1.0)
+            d = angular_size_range_m((left[0], left[1]), (right[0], right[1]), shoulder_width_prior_m, intrinsics)
             if d is not None:
                 return d, "shoulder_width"
 

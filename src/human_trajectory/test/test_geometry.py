@@ -8,6 +8,7 @@ from human_trajectory.geometry import (
     GROUND_PLANE,
     HEIGHT,
     SHOULDER_WIDTH,
+    TORSO,
     NoiseModel,
     Transform,
     floor_hit,
@@ -148,3 +149,99 @@ def test_static_rig_offset_axes_put_the_robot_where_robot_rig_yaml_says():
     right, down, forward = -0.03, 0.25, -0.08  # the R1 rig
     assert pose.apply([right, down, forward])[:2] == pytest.approx([-0.08, 0.03])
     assert pose.apply([right, down, forward])[2] == pytest.approx(1.1 - 0.25)
+
+
+# An equidistant fisheye like the R1's estimated model (f 530 px, ~140 deg).
+FISHEYE = CameraIntrinsics(
+    fx=530.0, fy=530.0, cx=640.0, cy=360.0, distortion_model="equidistant", distortion=(-0.04, 0.0, 0.0, 0.0),
+    width=1280, height=720,
+)
+
+
+def _pixel(intrinsics, pose: Transform, point_ground) -> tuple[float, float]:
+    """Pixel of a ground-frame point seen by a camera at `pose`."""
+    camera_point = pose.rotation.T @ (np.asarray(point_ground, dtype=np.float64) - pose.translation)
+    u, v = intrinsics.project(camera_point)[0]
+    return float(u), float(v)
+
+
+@pytest.mark.parametrize("azimuth_deg", [0.0, 35.0, -55.0, 65.0])
+@pytest.mark.parametrize("pitch_deg", [0.0, 12.0])
+def test_shoulder_tier_exact_off_axis_in_a_fisheye(azimuth_deg, pitch_deg):
+    """Shoulders facing the camera, far off-axis: the range must not shrink
+    by cos(azimuth) (a z-depth from the span on the z = 1 plane did: 0.42x
+    at 65 deg)."""
+    pose = static_camera_pose(1.1, pitch_deg)
+    a = math.radians(azimuth_deg)
+    toward, across = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    centre = 3.0 * toward
+    left = np.append(centre + 0.2 * across, 1.45)  # shoulders 1.45 m up, 0.40 m apart
+    right = np.append(centre - 0.2 * across, 1.45)
+    keypoints = kp({5: _pixel(FISHEYE, pose, left), 6: _pixel(FISHEYE, pose, right)})
+    m = measure_floor_position(keypoints, None, FISHEYE, pose, shoulder_width_prior_m=0.4)
+    assert m.method == SHOULDER_WIDTH
+    assert m.point[:2] == pytest.approx(centre, abs=1e-6)
+
+
+@pytest.mark.parametrize("azimuth_deg", [0.0, 50.0, -65.0])
+@pytest.mark.parametrize("pitch_deg", [0.0, 20.0])
+def test_height_tier_exact_off_axis_and_tilted(azimuth_deg, pitch_deg):
+    """An upright 1.7 m person 4 m away: exact under fisheye and tilt (a
+    tilted camera's image plane is not parallel to a standing person)."""
+    from human_trajectory.geometry import height_point
+
+    pose = static_camera_pose(1.1, pitch_deg)
+    a = math.radians(azimuth_deg)
+    foot = np.array([4.0 * math.cos(a), 4.0 * math.sin(a), 0.0])
+    top = _pixel(FISHEYE, pose, foot + [0.0, 0.0, 1.7])
+    bottom = _pixel(FISHEYE, pose, foot)
+    assert height_point(top, bottom, 1.7, FISHEYE, pose) == pytest.approx(foot, abs=1e-6)
+
+
+def test_height_tier_bbox_in_a_fisheye_far_off_axis():
+    """Through measure_floor_position (bbox centre column): a fisheye bends
+    a vertical person, so not exact, but within a few percent of 4 m."""
+    pose = static_camera_pose(1.1, 0.0)
+    a = math.radians(60.0)
+    foot = np.array([4.0 * math.cos(a), 4.0 * math.sin(a), 0.0])
+    (ut, vt), (ub, vb) = _pixel(FISHEYE, pose, foot + [0.0, 0.0, 1.7]), _pixel(FISHEYE, pose, foot)
+    bbox = (min(ut, ub) - 20.0, vt, max(ut, ub) + 20.0, vb)
+    m = measure_floor_position(kp({}), bbox, FISHEYE, pose, person_height_prior_m=1.7)
+    assert m.method == HEIGHT
+    assert m.range_m == pytest.approx(4.0, rel=0.05)
+
+
+def _person_keypoints(pose, foot_xy, facing_sideways=False):
+    """Shoulders 1.42 m and hips 0.90 m up over `foot_xy`; shoulders 0.40 m
+    apart facing the camera, or edge-on (turned 90 deg: ~0.12 m in view)."""
+    foot = np.asarray(foot_xy, dtype=np.float64)
+    toward = foot / np.linalg.norm(foot)
+    across = np.array([-toward[1], toward[0]])
+    half = 0.06 if facing_sideways else 0.20
+    points = {
+        5: np.append(foot + half * across, 1.42), 6: np.append(foot - half * across, 1.42),
+        11: np.append(foot + 0.6 * half * across, 0.90), 12: np.append(foot - 0.6 * half * across, 0.90),
+    }
+    return kp({i: _pixel(FISHEYE, pose, p) for i, p in points.items()})
+
+
+@pytest.mark.parametrize("pitch_deg", [0.0, 25.0])
+@pytest.mark.parametrize("foot_xy", [(3.0, 0.0), (2.0, 2.5), (5.0, -3.0)])
+def test_torso_tier_exact_and_blind_to_turning(pitch_deg, foot_xy):
+    """Shoulders and hips visible, ankles not: the torso's vertical span
+    places the person, the same whether they face the camera or not."""
+    pose = static_camera_pose(1.1, pitch_deg)
+    for sideways in (False, True):
+        m = measure_floor_position(_person_keypoints(pose, foot_xy, sideways), None, FISHEYE, pose, torso_length_prior_m=0.52)
+        assert m.method == TORSO
+        assert m.point[:2] == pytest.approx(foot_xy, abs=1e-6)
+    # without hips, the shoulder span is used - and reads a turned person far too far away
+    no_hips = [p if i not in (11, 12) else (0.0, 0.0, 0.0) for i, p in enumerate(_person_keypoints(pose, foot_xy, True))]
+    m = measure_floor_position(no_hips, None, FISHEYE, pose)
+    assert m.method == SHOULDER_WIDTH and m.range_m > 2.5 * math.hypot(*foot_xy)
+
+
+def test_torso_tier_can_be_turned_off():
+    pose = static_camera_pose(1.1, 0.0)
+    m = measure_floor_position(_person_keypoints(pose, (3.0, 0.0)), None, FISHEYE, pose, torso_length_prior_m=0.0)
+    assert m.method == SHOULDER_WIDTH

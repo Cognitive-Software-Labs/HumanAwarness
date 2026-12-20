@@ -18,13 +18,20 @@ Camera pose, per frame, at the header stamp:
   `camera_pitch_deg` (robot_rig.yaml), positions in "camera_ground", a floor
   frame under the camera - only meaningful while the camera doesn't move.
 
-Collision course (G4): each person with a position and velocity this frame
-is checked against the robot's future motion over `collision_horizon_s`
+A person whose legs have mostly said "seated" over the last
+`posture_window_s` (posture.py) is never "moving": their shifting ankles
+are not walking.
+
+Collision course (G4): each person with a position this frame is checked
+against the robot's future motion over `collision_horizon_s`
 (human_trajectory/collision.py): along the planned path on `path_topic`
 (nav_msgs/Path, default Nav2's /plan, transformed into `world_frame`) while
 one arrived within `path_timeout_s`; else the robot's own velocity from tf;
 without tf, a robot standing at the static rig's position. The array's
-`robot_motion_source` says which.
+`robot_motion_source` says which. `in_robot_path` needs only the position;
+`on_collision_course` is unknown until the velocity is known (unless the
+person is already on course standing still), and is steadied per track
+(`collision_raise_s` / `collision_clear_s` / `collision_imminent_s`).
 
 Time comes from header stamps, not the node clock (the path's age excepted).
 """
@@ -43,8 +50,24 @@ from nav_msgs.msg import Path
 from human_awareness_msgs.msg import PersonDetectionArray
 from human_head_pose.camera_info_source import CameraModelSource
 from human_trajectory import collision
-from human_trajectory.adapters import detection_measurement, fill_collision, fill_detection, transform_from_msg
-from human_trajectory.geometry import GROUND_PLANE, HEIGHT, SHOULDER_WIDTH, NoiseModel, Transform, static_camera_pose
+from human_trajectory.adapters import (
+    detection_measurement,
+    detection_posture,
+    fill_collision,
+    fill_detection,
+    transform_from_msg,
+)
+from human_trajectory.geometry import (
+    GROUND_PLANE,
+    HEIGHT,
+    SHOULDER_WIDTH,
+    TORSO,
+    NoiseModel,
+    Transform,
+    static_camera_pose,
+)
+from human_trajectory.posture import UNKNOWN as POSTURE_UNKNOWN
+from human_trajectory.posture import PostureParams
 from human_trajectory.trajectory import (
     STAMP_REORDERED,
     STAMP_RESTART,
@@ -81,9 +104,11 @@ class TrajectoryNode(Node):
         self.declare_parameter("min_keypoint_conf", 0.3)
         self.declare_parameter("shoulder_width_prior_m", 0.40)
         self.declare_parameter("person_height_prior_m", 1.70)
+        self.declare_parameter("torso_length_prior_m", 0.52)  # shoulder-to-hip height; 0 = torso tier off
         # Measurement noise (G2).
         self.declare_parameter("ground_plane_range_sigma_frac", 0.05)
         self.declare_parameter("ground_plane_pitch_sigma_deg", 1.0)
+        self.declare_parameter("torso_range_sigma_frac", 0.12)
         self.declare_parameter("shoulder_width_range_sigma_frac", 0.15)
         self.declare_parameter("height_range_sigma_frac", 0.20)
         self.declare_parameter("bearing_sigma_deg", 2.0)
@@ -98,6 +123,14 @@ class TrajectoryNode(Node):
         self.declare_parameter("motion_z", 3.0)
         self.declare_parameter("max_speed_mps", 3.0)
         self.declare_parameter("max_gap_s", 1.0)
+        # Seated people are not walking (posture.py).
+        self.declare_parameter("seated_thigh_shank_ratio", 0.6)
+        self.declare_parameter("standing_thigh_shank_ratio", 0.8)
+        self.declare_parameter("seated_knee_bend_deg", 45.0)
+        self.declare_parameter("standing_knee_bend_deg", 25.0)
+        self.declare_parameter("posture_window_s", 1.0)
+        self.declare_parameter("seated_min_frames", 3)  # 0 = posture gate off
+        self.declare_parameter("seated_min_fraction", 0.5)
         # Plausibility (G3).
         self.declare_parameter("max_distance_m", 15.0)
         self.declare_parameter("max_jump_m", 2.0)
@@ -114,6 +147,9 @@ class TrajectoryNode(Node):
         self.declare_parameter("stop_speed_mps", 0.15)  # slower = standing, not extrapolated
         self.declare_parameter("path_speed_floor_mps", 0.3)
         self.declare_parameter("robot_velocity_window_s", 0.5)
+        self.declare_parameter("collision_raise_s", 0.3)  # raw flag must hold this long before it is raised
+        self.declare_parameter("collision_clear_s", 0.5)  # ...and be clear this long before it is cleared
+        self.declare_parameter("collision_imminent_s", 2.5)  # contact predicted sooner: raised at once
         # Static rig only: where the robot's centre is relative to the camera
         # (robot_rig.yaml: + = robot centre right of / below / in front of the camera).
         self.declare_parameter("camera_offset_right_m", 0.0)
@@ -138,9 +174,11 @@ class TrajectoryNode(Node):
         self.min_keypoint_conf = p("min_keypoint_conf")
         self.shoulder_width_prior_m = p("shoulder_width_prior_m")
         self.person_height_prior_m = p("person_height_prior_m")
+        self.torso_length_prior_m = p("torso_length_prior_m")
         self.noise = NoiseModel(
             range_sigma_frac={
                 GROUND_PLANE: p("ground_plane_range_sigma_frac"),
+                TORSO: p("torso_range_sigma_frac"),
                 SHOULDER_WIDTH: p("shoulder_width_range_sigma_frac"),
                 HEIGHT: p("height_range_sigma_frac"),
             },
@@ -162,6 +200,16 @@ class TrajectoryNode(Node):
             max_gap_s=p("max_gap_s"),
             accel_sigma_mps2=p("accel_sigma_mps2"),
             init_speed_sigma_mps=p("init_speed_sigma_mps"),
+            posture_window_s=p("posture_window_s"),
+            seated_min_frames=p("seated_min_frames"),
+            seated_min_fraction=p("seated_min_fraction"),
+        )
+        self.posture_params = PostureParams(
+            seated_thigh_shank_ratio=p("seated_thigh_shank_ratio"),
+            standing_thigh_shank_ratio=p("standing_thigh_shank_ratio"),
+            seated_knee_bend_deg=p("seated_knee_bend_deg"),
+            standing_knee_bend_deg=p("standing_knee_bend_deg"),
+            min_keypoint_conf=p("min_keypoint_conf"),
         )
         self.camera_models = CameraModelSource(self, p("image_topic"), p("camera_hfov_deg"))
         self.collision_args = dict(
@@ -173,6 +221,12 @@ class TrajectoryNode(Node):
         )
         self.path_timeout_s = p("path_timeout_s")
         self.robot_velocity = collision.RobotVelocity(p("robot_velocity_window_s"))
+        self.course_hysteresis = collision.CourseHysteresis(
+            raise_s=p("collision_raise_s"),
+            clear_s=p("collision_clear_s"),
+            imminent_s=p("collision_imminent_s"),
+            max_gap_s=p("max_gap_s"),
+        )
         # Robot centre in camera_ground: the offset is in the camera's optical
         # axes (x right, y down, z forward), so it goes through the static pose.
         self.static_robot_xy = self.static_pose.apply(
@@ -286,12 +340,14 @@ class TrajectoryNode(Node):
             self.get_logger().warning("Header stamp went back - the source restarted, resetting all trajectories")
             self.tracker.reset()
             self.robot_velocity.reset()
+            self.course_hysteresis.reset()
         self._newest_stamp_s = stamp_s
 
         tracked_ids = {det.track_id for det in msg.detections if det.track_id >= 0}
         for det in msg.detections:
             for young_id in det.merged_track_ids:
                 if young_id not in tracked_ids and self.tracker.merge(young_id, det.track_id):
+                    self.course_hysteresis.merge(young_id, det.track_id)
                     self.get_logger().info(f"Track {young_id} was merged into {det.track_id}: trajectory kept")
 
         pose = self._camera_pose(msg)
@@ -312,23 +368,22 @@ class TrajectoryNode(Node):
                 fill_detection(det, UNKNOWN)
                 fill_collision(det, collision.UNKNOWN)
                 continue
-            measurement = None
+            measurement, posture = None, POSTURE_UNKNOWN
             if intrinsics is not None:
                 measurement = detection_measurement(
                     det, intrinsics, pose[0], pose[1], self.noise,
                     self.shoulder_width_prior_m, self.person_height_prior_m, self.min_keypoint_conf,
+                    self.torso_length_prior_m,
                 )
-            estimate = self.tracker.update(det.track_id, stamp_s, measurement)
+                posture = detection_posture(det, intrinsics, pose[0], self.posture_params)
+            estimate = self.tracker.update(det.track_id, stamp_s, measurement, posture)
             fill_detection(det, estimate)
-            course = collision.UNKNOWN
-            if robot is not None and estimate.position_valid and estimate.velocity_valid:
-                # Extrapolated only when the motion clears the noise.
-                velocity = (estimate.vx, estimate.vy) if estimate.moving else (0.0, 0.0)
-                course = collision.assess((estimate.x, estimate.y), velocity, estimate.std_m, robot, **self.collision_args)
-            fill_collision(det, course)
+            course = collision.assess_estimate(estimate, robot, **self.collision_args)
+            fill_collision(det, self.course_hysteresis.update(det.track_id, stamp_s, course))
         # human_tracking publishes every live track (LOST_* included) in every
         # message, so an ID missing here was forgotten.
         self.tracker.prune(tracked_ids)
+        self.course_hysteresis.prune(tracked_ids)
         self.pub.publish(msg)
 
 
