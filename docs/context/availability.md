@@ -2,11 +2,11 @@
 
 Second dimension of stage D: per `track_id`, "can this person react to
 the robot right now?" (0 = fully occupied, 1 = free), with a confidence.
-Requirements AV-1 (value + confidence, slow change), AV-2 (phone at
-the ear, phone in hand) and AV-3 (carrying, pushing a cart) are built.
-AV-6's mechanism (each factor lowers availability by its own weight and is
-reported by name) is built for those four factors. AV-4 (conversation) and
-AV-5 (hurry) are not started.
+All five factor requirements are built: AV-1 (value + confidence, slow
+change), AV-2 (phone at the ear, phone in hand), AV-3 (carrying, pushing a
+cart), AV-4 (in a conversation) and AV-5 (in a hurry). AV-6 (each factor
+lowers availability by its own weight and is reported by name) covers all
+six factors.
 
 ## Where it sits
 
@@ -305,6 +305,87 @@ run on them offline; every frame where a cue fired was cropped from
   holding a box is never `carrying` from keypoints. Accepted: a false
   "occupied" is worse than an unknown here.
 
+## AV-4: in a conversation (`conversation.py`)
+
+"Member of a group (F-formation) with mutual facing within
+`group_facing_deg`." Unlike the other cues this looks at everyone in the
+message at once.
+
+- **Engaged pair:** two people within `group_max_distance_m` (2.0 m, Hall's
+  close social distance) who each face the other within `group_facing_deg`
+  (60°, the design doc's value). In a circle of three or more, each member
+  faces the centre, which puts every neighbour 30-45° off their facing
+  direction, so pairs are enough to find the group.
+- **Where people are:** in the robot's ground frame, from `distance_m`
+  along `bearing_deg`, turned by `camera_yaw_deg`. This is the same as
+  human_awareness's reaction detector; the camera's small offset from the
+  robot's centre is ignored.
+- **Which way they face:** the head's direction. Head yaw is relative to
+  the camera-to-head ray (0 = facing the camera, + = turned toward image
+  left), so facing = the direction back to the camera, turned by the yaw.
+  The head stands in for the body: in a conversation people turn their
+  heads to the speaker.
+  - **The sign is checked on footage.** With it, mutual facing on the R1
+    clips is 909 frames vs 2 with the sign flipped (122231), 354 vs 32
+    (122749), 410 vs 58 (114918) and 5012 vs 72 (111113).
+- **Hold:** mutual facing held for `conversation_min_s` (2 s, not two
+  people passing). A glance away of up to `max_gap_s` (1 s) keeps it going.
+- **Unknown:** a person with no head pose or no distance is None. Alone, or
+  nobody facing them back, is False.
+- **Not counted:** walking side by side while talking. They face where
+  they walk, and from one camera that can't be told from just walking
+  together.
+- **Weight 0.4:** attention is on the partner and interrupting has a social
+  cost, but eyes are up, so less than a phone.
+
+**On the R1 footage (2026-12-28)**, run offline on the six recordings'
+exports (`test_output/eval_20261220_phonefix/*_before/`), with bearing
+recomputed through the R1 lens model:
+- 21 tracks reach a held conversation.
+- One frame per run, judged by eye
+  (`test_output/eval_20261228_av45/conversation_runs.jpg`), 12 runs:
+  - **6 right:** seated pairs turned to each other, a standing pair, a man
+    and a woman facing each other.
+  - **2 wrong:** two people sitting in rows in a seminar room (131459),
+    and a woman walking past a seated man (114918).
+  - **4 unclear:** small background figures, or one person looking down at
+    a phone while the other faces them.
+- Range noise along the camera ray is what lets the seminar-row pair
+  through: people behind one another read as close and facing.
+
+## AV-5: in a hurry (`hurry.py`)
+
+"Speed well above the walking norm for the place type for more than 2 s."
+
+- **Threshold:** `hurry_ratio` (1.4) × `walking_norm_mps` (1.3 m/s, typical
+  indoor walking), so 1.82 m/s.
+- **Noise margin:** the speed is human_trajectory's window slope, with its
+  standard error. A frame counts only if the speed minus `std_margin` (2)
+  standard errors clears the threshold. Monocular range noise can fake
+  speed; the trajectory stage already makes the speed unknown above 3 m/s
+  and before a 1 s window.
+- **Hold:** `hurry_min_s` (2 s, the requirement's), gap 0.5 s. No valid
+  speed is None and never extends a run.
+- **Place type:** the walking norm should depend on the place type, which
+  the environment stage C will provide. `hurry_threshold_mps(params,
+  place_type)` already looks up `HurryParams.place_walking_norms` and falls
+  back to the single norm. Wiring stage C's place type to it is all that's
+  left.
+- **No gait cue:** stride and cadence from the ankles were left out. From
+  a pitched wide-angle camera the ankles are often cut off, and speed
+  already carries the signal.
+- **Weight 0.5:** someone in a hurry won't stop or yield, about as much as
+  someone on a call.
+
+**On the R1 footage (2026-12-28):**
+- Nobody hurries in the six recordings: median speed 0.01-0.04 m/s, 99th
+  percentile 0.52-0.74 m/s, maximum 1.08-2.99 m/s.
+- 0 held `in_hurry`. The noise margin was barely needed: still 0 with
+  `std_margin` 0, and still 0 with the threshold also lowered to 1.2 × the
+  norm. Only with a 1 s hold as well did one 14-frame hold appear
+  (114918).
+- So the factor is verified as a true positive only synthetically.
+
 ## Parameters
 
 All of these are in `src/human_availability/config/human_availability.yaml`;
@@ -318,6 +399,12 @@ detector and aggregator, with the yaml defaults, and exports
 per row (`--export-jsonl`). The run recorder writes the same three fields
 into `predictions.jsonl` and draws an `avail <value> c<conf> <factors>`
 line under each box on `annotated.mkv`.
+
+The script's `bearing_deg` now goes through the lens model when
+`--camera-info-file` is given, as head_pose_node's does. Before, it always
+used the pinhole formula, which on the R1 fisheye put people at the image
+edge at about half their true angle. Exports made before 2026-12-28 have
+the old bearing.
 
 ## Known limits
 

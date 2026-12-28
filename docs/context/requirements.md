@@ -23,7 +23,7 @@ Four per-person dimensions feed one final score:
 | Geometry + trajectory | `human_trajectory` (+ CMC in `human_tracking`) | tf camera pose, ground-plane / size distance tiers, per-ID Kalman (along-ray noise), window velocity, jump rejection, collision course vs. the planned path, tf camera-rotation compensation in tracking | G1-G5 built (code, synthetic tests); not run on the R1 |
 | D · Awareness | `human_awareness` | value + confidence per ID, 4 s hold, τ = 20 s fade, gesture/reaction/proximity evidence, fusion weights file | built (AW-16 validation pending labels) |
 | C · Environment | ? (not created) | SigLIP 2 + label-free CBM, density, groups, free space | not started |
-| D · Availability | `human_availability` | value + confidence per ID, τ = 4 s, phone at ear / phone in hand from keypoints + head pitch, carrying / pushing a cart from keypoints + speed (+ optional objects), weighted named factors | AV-1..3 built; AV-4/5 not started |
+| D · Availability | `human_availability` | value + confidence per ID, τ = 4 s, phone at ear / phone in hand from keypoints + head pitch, carrying / pushing a cart from keypoints + speed (+ optional objects), conversation from mutual facing, hurry from speed, weighted named factors | AV-1..5 built (AV-3, AV-5 true positives synthetic only) |
 | D · Willingness, score | ? (not created) | trajectory, torso, gestures, fusion, groups | not started |
 
 ## Definitions
@@ -161,7 +161,7 @@ Implementation: `human_trajectory` (`docs/context/trajectory.md`).
 1. Keep availability value + confidence per ID; starts at 0.5 / 0; changes
    slowly (`tau_availability_s` ≈ 4 s). — **done** *(code, 2026-12-20)*:
    `human_availability`; moves toward `1 - sum(weights)` over 4 s, toward
-   0.8 with no factor (not 1.0 while AV-4/5 are missing), back to 0.5
+   0.8 with no factor (not 1.0: every cue is "can't tell" on many frames), back to 0.5
    when the person can't be judged. See `availability.md`.
 2. Detect phone at ear (wrist near head) and phone in hand (hands in front
    of chest + head pitched down) from keypoints and head pitch. — **done**
@@ -180,14 +180,22 @@ Implementation: `human_trajectory` (`docs/context/trajectory.md`).
    0 held factors (the first version had 18 false ones on three of them);
    nobody there carries a load or pushes a cart.
 4. Detect being in conversation: member of a group (F-formation) with
-   mutual facing within `group_facing_deg`.
+   mutual facing within `group_facing_deg`. — **done** *(code,
+   2026-12-28)*: `conversation.py`. Two people within 2 m, each facing the
+   other within 60° (head direction), held 2 s. Walking side by side is
+   not counted. On the R1 footage, 12 runs checked by eye: 6 right,
+   2 wrong (people sitting in rows, a passer-by), 4 unclear.
 5. Detect hurry: speed well above the walking norm for the place type for
-   more than 2 s.
+   more than 2 s. — **done** *(code, 2026-12-28; true positives synthetic
+   only)*: `hurry.py`. Speed minus 2 standard errors ≥ 1.4 × 1.3 m/s,
+   held 2 s. One walking norm until the environment stage gives a place
+   type (a lookup hook is ready). Nobody hurries on the R1 footage: 0 held.
 6. Each active factor lowers availability by its own configurable weight
    and is reported by name. (Open: choose the weight for each factor
    above.) — *partly*: mechanism built (`availability_factors`); weights
-   chosen for the phone and carry factors (phone in hand 0.7, at ear 0.5,
-   pushing a cart 0.4, carrying 0.3); conversation and hurry still open.
+   chosen for every factor: phone in hand 0.7, at ear 0.5, in a hurry 0.5,
+   in a conversation 0.4, pushing a cart 0.4, carrying 0.3. These are
+   reasoned starting values, not fitted to data.
 
 ### Willingness (WI)
 

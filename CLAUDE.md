@@ -69,8 +69,8 @@ workspace under `src/`.
   `awareness_node`). See `docs/context/awareness.md`.
 - **availability over time** — second piece of stage D: a per-track_id
   value + confidence for "can react right now", lowered by named, weighted
-  factors (so far phone at the ear and phone in hand, from keypoints and
-  head pitch), changing over `tau_availability_s`; the pipeline's final
+  factors (phone at the ear / in hand, carrying, pushing a cart, in a
+  conversation, in a hurry), changing over `tau_availability_s`; the pipeline's final
   output (`human_availability` package, `availability_node`, after
   awareness). See `docs/context/availability.md`.
 - **live visualization** — annotated camera view for a live/ROS run: pairs

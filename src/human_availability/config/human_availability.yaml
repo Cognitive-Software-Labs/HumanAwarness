@@ -7,7 +7,7 @@ availability_node:
     confidence_time_s: 2.0  # confidence builds over this while the person can be judged
     unknown_tau_s: 20.0  # can't judge (LOST, shoulders hidden): drift back to init_value, confidence fades
     init_value: 0.5  # a new track_id starts at "don't know" (confidence 0)
-    free_value: 0.8  # target with no active factor - not 1.0 while conversation and hurry (AV-4/5) aren't detected
+    free_value: 0.8  # target with no active factor - not 1.0: every factor's cue is "can't tell" on many frames (carrying needs walking, conversation a head pose and distance), so "none seen" is not "free"
     # --- How much each factor lowers availability (AV-6); target = 1 - sum, clipped ---
     # Texting takes the eyes off the surroundings more than a call does (pedestrian
     # studies: texting walkers look away and miss more than callers).
@@ -17,6 +17,24 @@ availability_node:
     # A cart/stroller is bulkier and steered, attention partly on it (a child): a bit more.
     weight_carrying: 0.3
     weight_pushing_cart: 0.4
+    # In a conversation: attention on the partner, and interrupting has a social cost; eyes are
+    # still up, so less than a phone. In a hurry: moving on, won't stop or yield - as much as a call.
+    weight_in_conversation: 0.4
+    weight_in_hurry: 0.5
+    # --- Conversation (AV-4, conversation.py): two people close, each facing the other ---
+    conversation:
+      group_max_distance_m: 2.0  # Hall's close social distance (1.2-2.1 m)
+      group_facing_deg: 60.0  # each faces the other within this (design doc)
+      conversation_min_s: 2.0  # mutual facing held this long (not two people passing)
+      max_gap_s: 1.0  # a glance away up to this long keeps it going
+      camera_yaw_deg: 0.0  # camera heading in the robot frame (+ = turned left)
+    # --- Hurry (AV-5, hurry.py): speed well above the walking norm for over 2 s ---
+    hurry:
+      walking_norm_mps: 1.3  # typical indoor walking; per place type once the environment stage exists
+      hurry_ratio: 1.4  # hurry = at least this x the norm (1.82 m/s)
+      std_margin: 2.0  # the speed must clear that by this many of its standard errors (range noise fakes speed)
+      hurry_min_s: 2.0  # held this long (the requirement's "more than 2 s")
+      max_gap_s: 0.5
     # --- Phone cues (AV-2, phone.py); sizes in body units (shoulder width, or 0.77 x torso length) ---
     min_keypoint_conf: 0.4
     # Phone at the ear = one wrist held against the side of the head, by its own ear, on an arm

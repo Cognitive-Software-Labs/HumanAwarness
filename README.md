@@ -479,9 +479,12 @@ recorder read it.
   0.3; `pushing_cart` (side-on, both arms straight forward to hip height
   while walking, 1.5 s) by 0.4. A backpack or a handbag doesn't count.
   Standing still, seated or turned away is "can't tell", never carrying.
+- `in_conversation` (two people within 2 m, each facing the other within
+  60°, for 2 s) lowers it by 0.4; `in_hurry` (speed clearly above 1.82 m/s,
+  1.4 × a 1.3 m/s walking norm, for 2 s) by 0.5.
 - The value moves toward that target over `tau_availability_s` (4 s).
-  With no factor it moves toward 0.8, not 1.0, because conversation and
-  hurry aren't detected yet.
+  With no factor it moves toward 0.8, not 1.0: every cue is "can't tell"
+  on many frames, so "no factor seen" doesn't mean free.
 - Someone who can't be judged (LOST, shoulders hidden) drifts back to 0.5.
 
 Parameters: `src/human_availability/config/human_availability.yaml`.

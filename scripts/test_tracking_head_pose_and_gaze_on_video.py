@@ -45,12 +45,14 @@ from _video_rotation import ensure_upright
 from _yolo_tracking_adapter import yolo_result_to_detections
 from human_availability.availability import AvailabilityAggregator
 from human_availability.carry import CARRYING, PUSHING_CART, CarryDetector
+from human_availability.conversation import IN_CONVERSATION, ConversationDetector, person_from_view
+from human_availability.hurry import IN_HURRY, HurryDetector
 from human_availability.phone import PHONE_AT_EAR, PHONE_IN_HAND, PhoneDetector, body_frame
 from human_awareness.awareness import AwarenessAggregator, AwarenessCue
 from human_gaze.gaze_pipeline import GazePipeline
 from human_gaze.upscaler import CropUpscaler
 from human_head_pose.adapters import extract_head_crop
-from human_head_pose.camera_model import intrinsics_from_hfov, load_camera_info_yaml
+from human_head_pose.camera_model import bearing_deg_at, intrinsics_from_hfov, load_camera_info_yaml
 from human_head_pose.geometry import angle_to_camera_deg, bearing_deg
 from human_head_pose.head_pose_estimator import HeadPoseEstimator
 from human_tracking.reid_embedder import ReIDEmbedder
@@ -241,11 +243,14 @@ def main():
         weight_iris=args.awareness_weight_iris,
         weight_head=args.awareness_weight_head,
     )
-    # Same defaults as human_availability.yaml (AV-1..3).
+    # Same defaults as human_availability.yaml (AV-1..5).
     phones = PhoneDetector()
     carry = CarryDetector()  # AV-3, keypoints + speed (no object detector here)
+    conversation = ConversationDetector()  # AV-4, everyone in the frame at once
+    hurry = HurryDetector()  # AV-5, speed from the trajectory block
     availability = AvailabilityAggregator(
-        weights={PHONE_AT_EAR: 0.5, PHONE_IN_HAND: 0.7, CARRYING: 0.3, PUSHING_CART: 0.4}
+        weights={PHONE_AT_EAR: 0.5, PHONE_IN_HAND: 0.7, CARRYING: 0.3, PUSHING_CART: 0.4,
+                 IN_CONVERSATION: 0.4, IN_HURRY: 0.5}
     )
 
     input_path = ensure_upright(video_path)
@@ -342,7 +347,12 @@ def main():
 
             tracked_pose_frames += 1
             pitch, yaw, _roll = pose
-            bearing = bearing_deg((x1 + x2) / 2.0, width, args.camera_hfov_deg)
+            # Same as head_pose_node: through the lens model when there is one
+            # (a fisheye's edges are far wider than the pinhole formula says).
+            if camera_model is not None:
+                bearing = bearing_deg_at((x1 + x2) / 2.0, (y1 + y2) / 2.0, camera_model)
+            else:
+                bearing = bearing_deg((x1 + x2) / 2.0, width, args.camera_hfov_deg)
             head_only_gaze = angle_to_camera_deg(yaw, pitch)
 
             if t.state == ACTIVE:
@@ -472,7 +482,14 @@ def main():
             if young_id not in published_ids:
                 phones.merge(young_id, survivor_id)
                 carry.merge(young_id, survivor_id)
+                conversation.merge(young_id, survivor_id)
+                hurry.merge(young_id, survivor_id)
                 availability.merge(young_id, survivor_id)
+        in_conversation = conversation.update(timestamp_s, {
+            t.track_id: person_from_view(row["distance_m"], row["bearing_deg"], row["head_yaw_deg"])
+            if t.state == ACTIVE and row["head_pose_valid"] and row.get("distance_m") else None
+            for t, _overlay, row in pending_rows
+        })
         for t, _overlay, row in pending_rows:
             kps = t.last_keypoints if t.state == ACTIVE and len(t.last_keypoints) else None
             pitch = row["head_pitch_deg"] if t.state == ACTIVE else None
@@ -480,6 +497,8 @@ def main():
             velocity = traj_rows.get(t.track_id, {}).get("velocity_xy")
             speed = float(np.hypot(*velocity)) if velocity is not None else None
             factors += carry.update(t.track_id, timestamp_s, kps, pitch, speed)
+            factors += in_conversation.get(t.track_id, ())
+            factors += hurry.update(t.track_id, timestamp_s, speed, traj_rows.get(t.track_id, {}).get("velocity_std_mps"))
             judged = kps is not None and body_frame(kps, phones.params.min_keypoint_conf) is not None
             est = availability.observe(t.track_id, timestamp_s, factors if judged else None)
             avail_rows[t.track_id] = {
@@ -489,6 +508,8 @@ def main():
             }
         phones.prune(published_ids)
         carry.prune(published_ids)
+        conversation.prune(published_ids)
+        hurry.prune(published_ids)
         availability.prune(published_ids)
 
         for t, overlay, row in pending_rows:

@@ -122,4 +122,4 @@ float32 awareness_evidence_age_s -1.0  # seconds from that evidence's stamp to t
 float32 availability_value 0.5       # 0 = fully occupied, 1 = free; 0.5 = don't know
 float32 availability_confidence 0.0  # 0..1; how much recent observation backs availability_value
 string[] availability_factors        # active factors by name: "phone_at_ear", "phone_in_hand",
-                                     # "carrying", "pushing_cart"
+                                     # "carrying", "pushing_cart", "in_conversation", "in_hurry"
