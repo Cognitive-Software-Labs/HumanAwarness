@@ -18,7 +18,7 @@ _NO_DECISION = ("", "none")
 
 def is_looking(det, aware_threshold_deg: float) -> bool:
     """The same label the full-chain video script draws: the phase-2
-    `sees_robot` (iris veto already applied by gaze_node) when it ran, else
+    `sees_robot` (robot in view) when it ran, else
     the flat phase-1 fallback on `gaze_robot_deg`, the 3D angle to the
     camera. `abs` keeps recordings whose `gaze_robot_deg` is the older
     signed yaw-minus-bearing angle readable."""
@@ -44,6 +44,7 @@ def person_detection_to_overlay(
         predicted=det.state == LOST_KALMAN,
         head_pose_valid=bool(det.head_pose_valid) if show_gaze and tracked else None,
         is_looking=is_looking(det, aware_threshold_deg),
+        clear_look=bool(det.direct_contact),
         eyes_averted=bool(getattr(det, "eyes_averted", False)),
         awareness=(det.awareness_value, det.awareness_confidence) if show_awareness and tracked else None,
     )

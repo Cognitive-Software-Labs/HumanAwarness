@@ -12,9 +12,10 @@ from human_awareness.adapters import (
 )
 from human_awareness.awareness import SOURCE_HEAD, SOURCE_IRIS, AwarenessAggregator, AwarenessCue
 
-SEES_HEAD = AwarenessCue(True, SOURCE_HEAD)
-SEES_IRIS = AwarenessCue(True, SOURCE_IRIS)
+SEES_HEAD = AwarenessCue(True, SOURCE_HEAD, clear=True)
+SEES_IRIS = AwarenessCue(True, SOURCE_IRIS, clear=True)
 AWAY_HEAD = AwarenessCue(False, SOURCE_HEAD)
+IN_VIEW = AwarenessCue(True, SOURCE_HEAD)
 AWAY_IRIS = AwarenessCue(False, SOURCE_IRIS)
 
 
@@ -183,7 +184,7 @@ def test_rejects_bad_parameters(kwargs):
 def _det(**overrides):
     fields = dict(
         track_id=3, state="ACTIVE", head_pose_valid=True, distance_method="shoulder_width",
-        gaze_source="head", sees_robot=True,
+        gaze_source="head", sees_robot=True, direct_contact=True,
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -307,3 +308,36 @@ def test_prune_and_reset_drop_history():
     assert set(agg._history) == {1}
     agg.reset()
     assert agg._history == {}
+
+
+# --- robot only in view (no clear look) ------------------------------------------------------
+
+
+def _hold(agg, cue, seconds, start=0.0, fps=30):
+    for i in range(int(seconds * fps) + 1):
+        est = agg.observe(1, start + i / fps, cue)
+    return est
+
+
+def test_in_view_rises_slowly_and_never_past_its_ceiling():
+    agg = AwarenessAggregator(view_rise_time_s=10.0, view_max_value=0.7)
+    assert _hold(agg, IN_VIEW, 1.0).value == pytest.approx(0.7 - 0.2 * math.exp(-0.1))
+    assert _hold(AwarenessAggregator(), IN_VIEW, 5.0).value < 0.6
+    assert _hold(AwarenessAggregator(), IN_VIEW, 300.0).value == pytest.approx(0.7, abs=1e-6)
+
+
+def test_clear_look_is_far_faster_than_in_view():
+    clear, view = _hold(AwarenessAggregator(), SEES_HEAD, 1.0), _hold(AwarenessAggregator(), IN_VIEW, 1.0)
+    assert clear.value - 0.5 > 10 * (view.value - 0.5)
+
+
+def test_in_view_after_a_clear_look_holds_the_value():
+    agg = AwarenessAggregator()
+    high = _hold(agg, SEES_HEAD, 3.0).value
+    assert high > 0.9
+    assert _hold(agg, IN_VIEW, 60.0, start=3.1).value == pytest.approx(high, abs=0.02)
+
+
+@pytest.mark.parametrize("sees, contact, clear", [(True, True, True), (True, False, False), (False, True, False)])
+def test_direct_contact_makes_the_cue_clear(sees, contact, clear):
+    assert person_detection_to_cue(_det(sees_robot=sees, direct_contact=contact)).clear is clear

@@ -50,7 +50,7 @@ string gaze_source        # "head" or "iris" - which signal produced gaze_robot_
 float32 iris_yaw_deg      # fixation-confirmed, filtered iris gaze yaw, degrees, ray-relative like head_yaw_deg - 0 if not iris_fixating
 string gaze_gate_reason   # why the iris path did or didn't run this frame ("ok", "eyes too small", ...) - diagnostic only
 float32 iris_offset -1.0  # eye widths between the iris and where it'd sit looking at the camera; -1 = no face landmarks
-bool eyes_averted         # iris_offset over iris_veto_max_offset: sees_robot/direct_contact were forced false
+bool eyes_averted         # iris_offset over iris_veto_max_offset: direct_contact was forced false
 
 # Phase-2 geometric decision (human_gaze/geometric_decision.py, docs/context/gaze.md):
 # replaces a flat threshold on gaze_robot_deg with a real cone test around the
@@ -66,8 +66,8 @@ float32 distance_m        # estimated distance from the PERSON to the ROBOT (not
 string distance_method    # which tier produced the underlying camera-to-person measurement: "ground_plane" | "shoulder_width" | "height" | "none"
 float32 theta_to_robot_deg  # 3D angle between the person's gaze vector and the true direction to the robot's centre;
                             # equals gaze_robot_deg when the robot is at the camera (all camera_offset_* zero)
-bool sees_robot            # theta_to_robot_deg within the robot's cone + peripheral_buffer_deg (+ head_only_extra_deg if gaze_source is "head")
-bool direct_contact        # theta_to_robot_deg within theta_contact_deg - distance-independent, stricter
+bool sees_robot            # robot in their field of view (peripheral included): theta_to_robot_deg within the robot's cone + peripheral_buffer_deg (+ head_only_extra_deg if gaze_source is "head")
+bool direct_contact        # a clear look at the robot: theta_to_robot_deg within theta_contact_deg, eyes readable (gated through) and not averted
 
 # Position and motion on the floor, from human_trajectory (requirements G1-G3,
 # docs/context/trajectory.md), in PersonDetectionArray.position_frame (x, y

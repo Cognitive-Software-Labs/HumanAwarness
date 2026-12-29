@@ -38,12 +38,13 @@ Code: `src/human_awareness/human_awareness/awareness.py`
 
 ## The model
 
-Per track, over each stretch of time, one of three cases holds. Each update
+Per track, over each stretch of time, one of these cases holds. Each update
 is the exact solution for constant evidence over the interval:
 
 | cue holding | value | confidence |
 |---|---|---|
-| sees the robot (weight w) | rises toward 1, time constant `rise_time_s / w` | rises toward 1, time constant `confidence_time_s / w` |
+| clear look at the robot (`direct_contact`, weight w) | rises toward 1, time constant `rise_time_s / w` | rises toward 1, time constant `confidence_time_s / w` |
+| robot only in view (`sees_robot`) | rises toward `view_max_value` (0.7) with `view_rise_time_s` (10 s); held if already above | same |
 | in view, doesn't see it (weight w) | relaxes toward `(1 - w) × init_value` with `tau_awareness_s` | rises toward 1, time constant `confidence_time_s / w` |
 | no usable cue | relaxes toward `init_value` (0.5) with `tau_awareness_s` | decays toward 0 with `tau_awareness_s` |
 
@@ -52,14 +53,25 @@ moment a "sees the robot" cue held; until then the value doesn't fall at
 all. Confidence decay has no such delay: it tracks how recently the person
 was observed, not what they remember.
 
-With the defaults (head-only w = 0.5, iris w = 1): 1 s of head-only "sees
-the robot" takes a new person from 0.5 to 0.82; a single head-only frame at
+With the defaults (head-only w = 0.5, iris w = 1): 1 s of a head-only clear
+look takes a new person from 0.5 to 0.82; a single head-only frame at
 30 fps closes 3.3% of the remaining gap to 1 (+0.016 from 0.5). Watched not
 looking, a head-only person settles at 0.25 and an iris-confirmed one at 0.
 Not seen at all, the value settles back at 0.5 with confidence 0.
 
 ## Design decisions
 
+- **Two speeds (2026-12-29).** Only an unmistakable look raises the value
+  fast. Having the robot somewhere in view, peripheral vision included, is
+  weaker evidence: it takes a new person from 0.5 to 0.6 ("aware") in about
+  7 s and never past 0.7. It does count as contact for `forget_delay_s`, so
+  someone who once looked clearly isn't forgotten while the robot stays in
+  view. 10 s and 0.7 are picked, not fitted. On the 11 labeled phone clips
+  (41 people), compared with the same model fed the hand labels: "aware"
+  wrongly or over 1 s too early for 2 people instead of 16, mean value error
+  0.055 instead of 0.171; 3 people became aware late and 2 not at all, mostly
+  where the eyes are too small to confirm a clear look (`gaze.md`, "Two
+  levels").
 - **Fast rise, slow fade.** One clear look is enough to know the robot is
   there; looking away doesn't undo it. The rise has its own time constant
   (`rise_time_s` = 0.5 s at weight 1, so 1 s for head pose), which damps
@@ -96,12 +108,12 @@ Not seen at all, the value settles back at 0.5 with confidence 0.
     distance) has `sees_robot=False` without having tested anything.
   - The script's flat phase-1 fallback (`--aware-threshold-deg`) stays a
     display-only label and is not used as a cue.
-- **`sees_robot`, not `direct_contact`.** Peripheral sight of the robot is
-  enough to know it's there (the design doc's own reason for the robot
-  cone). Direct contact will matter more for willingness.
-- **The iris-position veto needs nothing special.** Over ROS it arrives as
-  `sees_robot=False` (with `eyes_averted` set alongside), and the script
-  feeds the same vetoed `sees_robot`, so ROS and script agree.
+- **`sees_robot` for whether, `direct_contact` for how fast.** Peripheral
+  sight of the robot is enough to know it's there (the design doc's own
+  reason for the robot cone), but only slowly; see "Two speeds".
+- **A clear look arrives ready-made.** `gaze_node` only leaves
+  `direct_contact` true when the eyes were readable and on the camera, and
+  the script feeds the same field, so ROS and script agree.
 - **`cue_max_age_s` is a hold, not a filter on arrival.** A cue holds from
   its frame until a newer one replaces it or it is 0.5 s old (the design
   doc's "last value" cache). A one- or two-frame detection gap doesn't
@@ -397,7 +409,9 @@ node does; `--no-awareness-merge` turns that off for comparison.
 | `forget_delay_s` | 4.0 | new: after the last sighting, no forgetting at all for this long |
 | `cue_max_age_s` | 0.5 | design doc: a cue holds for at most this long after its frame |
 | `init_value` | 0.5 | design doc: where a new `track_id` starts (confidence always starts at 0); also the "don't know" level unseen people relax to |
-| `rise_time_s` | 0.5 | new: time constant of the rise while seeing the robot, at weight 1 (head pose: 1 s) |
+| `rise_time_s` | 0.5 | new: time constant of the rise during a clear look, at weight 1 (head pose: 1 s) |
+| `view_rise_time_s` | 10.0 | new: time constant of the slow rise while the robot is only in view |
+| `view_max_value` | 0.7 | new: ceiling of that slow rise |
 | `confidence_time_s` | 2.0 | new: time constant of the confidence build-up while a cue holds, at weight 1 (head pose: 4 s) |
 | `fusion_weights_file` | "" | the design doc's `fusion_weights`: YAML with every source's weight (`iris` 1.0, `head` 0.5, `gesture` 0.6, `reaction` 0.15, `proximity_prior` 0.1); "" = installed `config/fusion_weights.yaml`. Replaces the `weight_iris`/`weight_head` parameters |
 | `odom_topic` | `odom` | new: `nav_msgs/Odometry` for robot motion; "" = off |

@@ -27,6 +27,7 @@ gaze_node:
     max_yaw_gaze_deg: 45.0
     max_eye_head_deg: 30.0
     ear_min: 0.2
+    dark_lens_max_ratio: 0.45  # skin under the eye darker than this fraction of the cheek: sunglasses, never a clear look; 0 disables
     blur_min: 0.0
     fixation_min_ms: 300.0
     fixation_max_dev_deg: 4.0
@@ -38,14 +39,14 @@ gaze_node:
     # For the physical calibration (camera height/tilt/offset, robot
     # radius), see config/robot_rig.yaml instead - that file is loaded
     # alongside this one by human_gaze.launch.py.
-    theta_contact_deg: 12.0
-    peripheral_buffer_deg: 5.0
-    head_only_extra_deg: 35.0  # 10.0 cost most real looks on labeled footage (full chain recall 0.30 vs 0.86 at 35.0, same precision); ~48 deg total sits on the eye-rotation limit - see docs/context/gaze.md
-    head_only_max_total_deg: 45.0  # cap on cone + buffer + extra for head-only frames (the cone grows as people come closer); 45 = max_yaw_gaze_deg - R1 clips with true distances: 71 -> 47 false frames; see docs/context/gaze.md
+    theta_contact_deg: 30.0  # direct_contact (a clear look): gaze within this of the robot, and eyes readable and centred (iris_veto_max_offset)
+    peripheral_buffer_deg: 45.0  # sees_robot (robot in view): peripheral vision on top of the robot's own cone
+    head_only_extra_deg: 5.0  # head-only frames: extra slack for head pose noise, before the cap below
+    head_only_max_total_deg: 50.0  # cap on cone + buffer + extra for head-only frames - hand labels, 11 phone clips: 45 P 93.5 / R 79.7, 50 P 92.5 / R 87.4, 55 P 89.4 / R 92.2; see docs/context/gaze.md
     head_only_requires_face: true  # MediaPipe got a big enough head crop and found no face (head bent down, back of head): no head-only "looking"
     head_only_max_below_deg: 30.0  # head-only frames looking more than this below the robot (phone, table) never count as sees_robot - R1 clip: 158 -> 89 false "looking" frames, phone clips unchanged; see docs/context/gaze.md
     shoulder_width_prior_m: 0.40
     person_height_prior_m: 1.70
-    # Iris-position veto on head-only decisions - fitted on one labeled clip, see docs/context/gaze.md.
-    iris_veto_max_offset: 0.12  # set >= 1.0 to disable
+    # Iris-position check on direct_contact - limit swept on 11 labeled phone clips, see docs/context/gaze.md.
+    iris_veto_max_offset: 0.05  # iris further off-centre than this many eye widths: eyes_averted, never direct_contact; lower = stricter, >= 1.0 disables
     iris_shift_per_yaw_deg: 0.0027

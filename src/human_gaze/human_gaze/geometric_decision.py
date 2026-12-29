@@ -10,7 +10,9 @@ peripheral_buffer_deg, head_only_extra_deg).
 Two separate outputs, not one threshold, matching the doc's "Vede robotul?"
 slide: `sees_robot` is the peripheral-vision case (robot merely in view,
 not necessarily the direct target of gaze) and `direct_contact` is the
-stricter, distance-independent "actually looking right at it" case.
+stricter, distance-independent "actually looking right at it" case. Here
+`direct_contact` is only its angle half; `gaze_pipeline` also requires the
+eyes to be readable and on the camera.
 """
 
 import math
@@ -55,11 +57,11 @@ def evaluate(
     distance_method: str,
     source: str,
     robot_radius_m: float = 0.3,
-    theta_contact_deg: float = 12.0,
-    peripheral_buffer_deg: float = 5.0,
-    head_only_extra_deg: float = 35.0,
+    theta_contact_deg: float = 30.0,
+    peripheral_buffer_deg: float = 45.0,
+    head_only_extra_deg: float = 5.0,
     head_only_max_below_deg: float = 30.0,
-    head_only_max_total_deg: float = 45.0,
+    head_only_max_total_deg: float = 50.0,
 ) -> GeometricGazeResult:
     """`gaze_vector` is in the camera optical frame - head pose and MobileGaze
     report ray-relative angles, so callers rotate them out of the head's ray
@@ -86,9 +88,9 @@ def evaluate(
 
     The whole head-only allowance (cone + buffer + extra) is capped at
     `head_only_max_total_deg`: the cone grows as a person comes closer
-    (atan(radius / d): 4 deg at 4.4 m, 11 deg at 1.6 m), and past ~45 deg
-    the eyes can't make up the difference - gaze's own max_yaw_gaze_deg
-    already calls such a head "turned away"."""
+    (atan(radius / d): 4 deg at 4.4 m, 11 deg at 1.6 m), and past ~50 deg
+    from the head's direction hand labels mostly say the robot is no longer
+    in view."""
     if person_position_camera_frame is None:
         return GeometricGazeResult(None, distance_method, None, False, False)
 

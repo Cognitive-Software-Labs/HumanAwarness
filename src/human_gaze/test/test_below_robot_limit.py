@@ -49,9 +49,7 @@ def test_sideways_turn_still_allowed():
 def test_iris_frames_not_limited():
     gaze = gaze_toward_camera(35.0)
     result = evaluate(gaze, PERSON, ROBOT_AT_CAMERA, "ground_plane", "iris", head_only_max_below_deg=30.0)
-    assert result.sees_robot is False  # iris gets no head-only widening anyway: 35 > cone + buffer
-    wide = evaluate(gaze, PERSON, ROBOT_AT_CAMERA, "ground_plane", "iris", peripheral_buffer_deg=40.0)
-    assert wide.sees_robot  # the below-robot limit itself only applies to head-only frames
+    assert result.sees_robot  # the below-robot limit only applies to head-only frames
 
 
 def test_measured_against_robot_not_camera():
@@ -65,14 +63,14 @@ def test_measured_against_robot_not_camera():
 
 
 def test_head_only_allowance_is_capped_when_close():
-    """1.6 m away the cone is ~10.6 deg, so cone + 5 + 35 would be ~50.6 deg;
-    the cap keeps a head turned 48 deg away from counting."""
+    """1.6 m away the cone is ~10.6 deg, so cone + 45 + 5 would be ~60.6 deg;
+    the cap keeps a head turned 53 deg away from counting."""
     close = np.array([0.0, 0.0, 1.6])
     toward = -close / np.linalg.norm(close)
-    gaze = direction(180.0 + 48.0, 0.0)
+    gaze = direction(180.0 + 53.0, 0.0)
     uncapped = evaluate(gaze, close, ROBOT_AT_CAMERA, "ground_plane", "head", head_only_max_total_deg=90.0)
     capped = evaluate(gaze, close, ROBOT_AT_CAMERA, "ground_plane", "head")
     assert uncapped.sees_robot and not capped.sees_robot
-    assert capped.theta_to_robot_deg == pytest.approx(48.0)
+    assert capped.theta_to_robot_deg == pytest.approx(53.0)
     assert evaluate(direction(180.0 + 40.0, 0.0), close, ROBOT_AT_CAMERA, "ground_plane", "head").sees_robot
     assert below_robot_deg(gaze, toward) == pytest.approx(0.0, abs=1e-9)

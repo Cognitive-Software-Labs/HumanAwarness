@@ -8,8 +8,11 @@ Each track_id has a value and a confidence, both in [0, 1], moved by
 whichever evidence holds over each stretch of time. Every source has its own
 weight (the design doc's `fusion_weights` file, `fusion_weights.py`):
 
-- sees the robot (`sees_robot`, weight w from the gaze source): value
-  rises toward 1 with time constant `rise_time_s / w`;
+- a clear look at the robot (`sees_robot` and `clear`, weight w from the
+  gaze source): value rises toward 1 with time constant `rise_time_s / w`;
+- robot only in view (`sees_robot`, not `clear`): value rises slowly, time
+  constant `view_rise_time_s`, and only toward `view_max_value`; a value
+  already above that is held, not lowered;
 - for `forget_delay_s` after the last moment there was evidence the person
   knew the robot was there (a sighting, a reaction, a gesture), the value
   doesn't fall at all (a just-seen object is held in visual working memory
@@ -70,8 +73,9 @@ EVENT_SOURCES = (SOURCE_REACTION, SOURCE_GESTURE)
 class AwarenessCue:
     """One frame's gaze decision for one person."""
 
-    sees_robot: bool
+    sees_robot: bool  # the robot is in their field of view
     source: str  # SOURCE_IRIS or SOURCE_HEAD
+    clear: bool = False  # ...and they are unmistakably looking straight at it
 
 
 @dataclass(frozen=True)
@@ -128,12 +132,15 @@ class AwarenessAggregator:
         weight_gesture: float = 0.6,
         weight_prior: float = 0.1,
         prior_max_value: float = 0.55,
+        view_rise_time_s: float = 10.0,
+        view_max_value: float = 0.7,
     ):
         """`tau_s`, `cue_max_age_s` and `init_value` are the design doc's
         `tau_awareness_s`, `cue_max_age_s` and `init_value`; `weight_*` come
         from its `fusion_weights` file (`fusion_weights.py`).
-        `forget_delay_s`, `rise_time_s`, `confidence_time_s` and
-        `prior_max_value` are new here (docs/context/awareness.md).
+        `forget_delay_s`, `rise_time_s`, `confidence_time_s`,
+        `prior_max_value`, `view_rise_time_s` and `view_max_value` are new
+        here (docs/context/awareness.md).
         `merge_history_s` is how far back each track's observations are kept
         for `merge` and retroactive events; it must cover the longest a young
         track can live before the tracker merges it (`reconcile_window_s`
@@ -149,6 +156,7 @@ class AwarenessAggregator:
             ("rise_time_s", rise_time_s),
             ("confidence_time_s", confidence_time_s),
             ("merge_history_s", merge_history_s),
+            ("view_rise_time_s", view_rise_time_s),
         ):
             if v <= 0.0:
                 raise ValueError(f"{name} must be > 0, got {v}")
@@ -165,7 +173,11 @@ class AwarenessAggregator:
             raise ValueError(f"init_value must be in [0, 1], got {init_value}")
         if not init_value < prior_max_value <= 1.0:
             raise ValueError(f"prior_max_value must be in (init_value, 1], got {prior_max_value}")
+        if not init_value <= view_max_value <= 1.0:
+            raise ValueError(f"view_max_value must be in [init_value, 1], got {view_max_value}")
         self.tau_s = tau_s
+        self.view_rise_time_s = view_rise_time_s
+        self.view_max_value = view_max_value
         self.forget_delay_s = forget_delay_s
         self.cue_max_age_s = cue_max_age_s
         self.rise_time_s = rise_time_s
@@ -364,8 +376,12 @@ class AwarenessAggregator:
         dt = t1 - t0
         cue = state.cue
         if cue is not None and cue.sees_robot:
-            w = self._weights[cue.source]
-            state.value = 1.0 - (1.0 - state.value) * math.exp(-w * dt / self.rise_time_s)
+            if cue.clear:
+                w = self._weights[cue.source]
+                state.value = 1.0 - (1.0 - state.value) * math.exp(-w * dt / self.rise_time_s)
+            elif state.value < self.view_max_value:
+                gap = self.view_max_value - state.value
+                state.value = self.view_max_value - gap * math.exp(-dt / self.view_rise_time_s)
             state.last_aware_s = t1
         else:
             holding = state.last_aware_s is not None and t0 < state.last_aware_s + self.forget_delay_s

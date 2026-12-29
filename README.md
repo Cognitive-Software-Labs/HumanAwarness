@@ -279,12 +279,15 @@ centre; `gaze_robot_deg` is the same kind of angle to the camera, which is
 what the flat `aware_threshold_deg` fallback uses when no distance can be
 estimated.
 
-An iris-position check can veto that decision (head-only or iris-sourced): if the iris sits clearly off to one side of the eye (for the
-person's head turn), `sees_robot`/`direct_contact` are set to false. This
-catches "head toward the camera, eyes looking elsewhere". On the labeled
-test clip it raised precision from 0.60 to 0.83, while recall dropped from
-0.88 to 0.86. Tune or disable it with `iris_veto_max_offset` (0.12;
-`>= 1.0` turns it off) — see `docs/context/gaze.md`'s "Iris-position veto".
+The two booleans are two levels of looking. `sees_robot` means the robot is
+in the person's field of view, peripheral vision included (head within about
+50° of it). `direct_contact` means a clear look at it: within 30°, with eyes
+that are open, big enough to read, not behind sunglasses
+(`dark_lens_max_ratio`) and centred on the camera (`iris_veto_max_offset`,
+lower is stricter). Awareness rises fast only on a
+clear look. On 11 hand-labeled phone clips: looking 93% precision / 87%
+recall, clear look 96% / 45% (small or far eyes can't be confirmed) — see
+`docs/context/gaze.md`'s "Two levels".
 
 Physical rig calibration (camera height/tilt/mounting offset, robot
 radius) lives in its own file, `src/human_gaze/config/robot_rig.yaml` —
@@ -403,7 +406,8 @@ per input message with the same header, with `awareness_value` and
 `awareness_confidence` (both 0..1) filled in for every tracked person,
 LOST ones included.
 
-- `awareness_value` rises while the person sees the robot (`sees_robot`)
+- `awareness_value` rises fast during a clear look (`direct_contact`), and
+  slowly, to at most 0.7, while the robot is only in view (`sees_robot`)
   and, after they stop, holds for `forget_delay_s` (4 s) and then fades
   over `tau_awareness_s` (20 s). A new person
   starts at 0.5 ("don't know"), and someone the camera can't see drifts

@@ -71,7 +71,7 @@ def test_frontal_face_at_image_centre_is_zero(make_pipeline):
     assert result.source == SOURCE_HEAD
     assert result.gaze_robot_deg == pytest.approx(0.0, abs=1e-6)
     assert result.geometric.theta_to_robot_deg == pytest.approx(0.0, abs=1e-6)
-    assert result.geometric.direct_contact
+    assert result.geometric.sees_robot
 
 
 @pytest.mark.parametrize("nose_u, nose_v", [(600.0, 240.0), (40.0, 60.0), (560.0, 430.0)])
@@ -83,7 +83,7 @@ def test_off_centre_person_facing_the_camera_is_zero(make_pipeline, nose_u, nose
     result = head_only(make_pipeline(), nose_u, nose_v, 0.0, 0.0)
     assert result.gaze_robot_deg == pytest.approx(0.0, abs=1e-6)
     assert result.geometric.theta_to_robot_deg == pytest.approx(0.0, abs=1e-6)
-    assert result.geometric.sees_robot and result.geometric.direct_contact
+    assert result.geometric.sees_robot
 
 
 def test_pitch_only_tilt_changes_the_angle(make_pipeline):
@@ -226,3 +226,50 @@ def test_no_face_on_a_big_head_crop_is_not_looking(monkeypatch):
     assert strict.gate_reason == "no face"
     assert lenient.geometric.sees_robot  # facing the camera dead on...
     assert not strict.geometric.sees_robot and not strict.geometric.direct_contact  # ...but no face was seen
+
+
+def test_face_too_small_for_the_eyes_is_in_view_but_never_a_clear_look(make_pipeline):
+    result = head_only(make_pipeline(), INTRINSICS.cx, INTRINSICS.cy, 0.0, 0.0)
+    assert result.gate_reason == "head crop too small for MediaPipe"
+    assert result.geometric.sees_robot and not result.geometric.direct_contact
+
+
+@pytest.mark.parametrize(
+    "yaw, iris_pos, readable, contact",
+    [
+        (0.0, 0.50, True, True),
+        (0.0, 0.54, True, True),
+        (0.0, 0.60, True, False),  # eyes on a neighbour
+        (0.0, 0.40, True, False),
+        (0.0, 0.50, False, False),  # eyes too small or closed: not clear
+        (25.0, 0.5675, True, True),  # head turned, eyes brought back to the camera
+        (25.0, 0.50, True, False),  # head turned, eyes straight ahead of it
+        (40.0, 0.608, True, False),  # past theta_contact_deg
+    ],
+)
+def test_clear_look_needs_readable_centred_eyes(monkeypatch, yaw, iris_pos, readable, contact):
+    from human_gaze.mediapipe_gate import EyeGazeGateResult
+
+    class Gate:
+        def process(self, crop):
+            return EyeGazeGateResult(
+                passed=readable, reason="ok" if readable else "eyes too small", eye_width_px=20.0,
+                iris_horiz_pos=iris_pos, face_bbox_xyxy=(0.0, 0.0, 10.0, 10.0),
+            )
+
+    class Gaze:
+        def estimate(self, crops):
+            return [None]
+
+    monkeypatch.setattr(gaze_pipeline_module, "GazeEstimator", lambda **kwargs: Gaze())
+    monkeypatch.setattr(gaze_pipeline_module, "MediaPipeGate", lambda **kwargs: Gate())
+    pipeline = gaze_pipeline_module.GazePipeline(mp_min_head_px=1.0)
+    result = head_only(pipeline, INTRINSICS.cx, INTRINSICS.cy, yaw, 0.0)
+    assert result.geometric.sees_robot  # in view either way
+    assert result.geometric.direct_contact is contact
+
+
+def test_head_past_the_field_of_view_is_not_looking(make_pipeline):
+    pipeline = make_pipeline()
+    assert head_only(pipeline, INTRINSICS.cx, INTRINSICS.cy, 48.0, 0.0).geometric.sees_robot
+    assert not head_only(pipeline, INTRINSICS.cx, INTRINSICS.cy, 53.0, 0.0).geometric.sees_robot

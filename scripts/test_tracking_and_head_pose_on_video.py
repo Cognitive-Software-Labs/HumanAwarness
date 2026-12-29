@@ -121,20 +121,20 @@ def main():
     )
     parser.add_argument("--camera-pitch-deg", type=float, default=0.0)
     parser.add_argument("--robot-radius-m", type=float, default=0.3)
-    parser.add_argument("--theta-contact-deg", type=float, default=12.0)
-    parser.add_argument("--peripheral-buffer-deg", type=float, default=5.0)
     parser.add_argument(
-        "--head-only-extra-deg", type=float, default=35.0,
-        help="widens sees_robot only (not direct_contact) - this script is always head-only (no "
-        "iris), so this always applies when a geometric decision fires at all. Raised from 10.0 "
-        "to 35.0 - real-footage labeling found 10.0 too tight for head-only noise (recall "
-        "0.287), 35.0 best F1 (~0.85); same default as the full gaze/iris pipeline. See "
-        "docs/context/labeling_tool.md's 'Validating against real footage'",
+        "--theta-contact-deg", type=float, default=30.0,
+        help="direct_contact by head angle alone: this script never checks the eyes, unlike gaze_node",
+    )
+    parser.add_argument("--peripheral-buffer-deg", type=float, default=45.0)
+    parser.add_argument(
+        "--head-only-extra-deg", type=float, default=5.0,
+        help="widens sees_robot (not direct_contact) for head pose noise, up to --head-only-max-total-deg; "
+        "same default as the full gaze/iris pipeline",
     )
     parser.add_argument("--shoulder-width-prior-m", type=float, default=0.40)
     parser.add_argument("--person-height-prior-m", type=float, default=1.70)
     parser.add_argument(
-        "--head-only-max-total-deg", type=float, default=45.0,
+        "--head-only-max-total-deg", type=float, default=50.0,
         help="cap on the whole head-only allowance (cone + buffer + extra) - see human_gaze.yaml",
     )
     parser.add_argument(

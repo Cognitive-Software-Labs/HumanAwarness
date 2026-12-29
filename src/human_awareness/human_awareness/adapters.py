@@ -42,12 +42,14 @@ def _has_distance(det) -> bool:
 
 def person_detection_to_cue(det) -> AwarenessCue | None:
     """`None` (unknown) unless this frame really looked at the person: ACTIVE,
-    a valid head pose, and a phase-2 `sees_robot` decision that ran. The
-    iris-position veto needs no special case: over ROS it already arrives as
-    `sees_robot=False`."""
+    a valid head pose, and a phase-2 `sees_robot` decision that ran.
+    `direct_contact` makes it a clear look; gaze_node already cleared that
+    one if the eyes weren't readable or were averted."""
     if not has_fresh_decision(det) or det.gaze_source not in GAZE_SOURCES:
         return None
-    return AwarenessCue(sees_robot=bool(det.sees_robot), source=det.gaze_source)
+    return AwarenessCue(
+        sees_robot=bool(det.sees_robot), source=det.gaze_source, clear=bool(det.sees_robot and det.direct_contact)
+    )
 
 
 def proximity_prior(det, motion: RobotMotion | None, max_distance_m: float, moving_speed_mps: float) -> bool:

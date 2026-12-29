@@ -56,6 +56,8 @@ class AwarenessNode(Node):
         self.declare_parameter("forget_delay_s", 4.0)
         self.declare_parameter("cue_max_age_s", 0.5)
         self.declare_parameter("rise_time_s", 0.5)
+        self.declare_parameter("view_rise_time_s", 10.0)
+        self.declare_parameter("view_max_value", 0.7)
         self.declare_parameter("confidence_time_s", 2.0)
         self.declare_parameter("init_value", 0.5)
         self.declare_parameter("merge_history_s", 5.0)
@@ -100,6 +102,8 @@ class AwarenessNode(Node):
             forget_delay_s=p("forget_delay_s"),
             cue_max_age_s=p("cue_max_age_s"),
             rise_time_s=p("rise_time_s"),
+            view_rise_time_s=p("view_rise_time_s"),
+            view_max_value=p("view_max_value"),
             confidence_time_s=p("confidence_time_s"),
             init_value=p("init_value"),
             merge_history_s=p("merge_history_s"),

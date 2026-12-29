@@ -10,7 +10,9 @@ awareness_node:
     cue_max_age_s: 0.5  # a gaze cue (and the proximity prior) counts for at most this long after its frame
     init_value: 0.5  # a new track_id starts at "don't know" (confidence 0)
     # Not in the design doc - see docs/context/awareness.md.
-    rise_time_s: 0.5  # time constant of the rise while seeing the robot, at weight 1
+    rise_time_s: 0.5  # time constant of the rise during a clear look at the robot (direct_contact), at weight 1
+    view_rise_time_s: 10.0  # robot only in view (sees_robot, peripheral vision included): slow rise...
+    view_max_value: 0.7  # ...and never above this; 0.5 -> 0.6 ("aware") takes ~7 s in view
     confidence_time_s: 2.0  # time constant of confidence build-up while in view, at weight 1
     # The design doc's fusion_weights: the weight of every evidence source (iris,
     # head, gesture, reaction, proximity prior) in one file. "" = the installed

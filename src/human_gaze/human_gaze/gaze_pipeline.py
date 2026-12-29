@@ -2,7 +2,7 @@
 the same head crop B1 (human_head_pose) uses -> gate with MediaPipe ->
 MobileGaze -> plausibility check against head pose -> fixation -> One Euro
 -> fuse with head pose into a final angle -> phase-2 geometric decision ->
-iris-position veto on head-only decisions (docs/context/gaze.md). One
+eye check on `direct_contact` (docs/context/gaze.md). One
 `GazePipeline` instance is shared across all tracked people; per-track state
 (fixation, smoothing) lives in dicts keyed by `track_id`, pruned when a
 track is no longer published at all (not just momentarily lost - see
@@ -23,10 +23,12 @@ angle to the camera, that phase-1 demos used) is computed independently of
 iris gating, straight off keypoints + whichever of (iris yaw/pitch, head
 yaw/pitch) the fusion above already selected - so it still produces a
 `sees_robot`/`direct_contact` call even on frames where iris gating failed
-outright, same as `gaze_robot_deg` does.
+outright, same as `gaze_robot_deg` does. The two answer different questions:
+`sees_robot` is "the robot is in their field of view", which the head alone
+can say; `direct_contact` is an unmistakable look at the robot, which also
+needs eyes that were readable this frame and centred on the camera.
 """
 
-import dataclasses
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -66,7 +68,7 @@ class GazeTrackResult:
     face_bbox_xyxy: tuple[float, float, float, float] | None = None  # frame-absolute, for display
     geometric: GeometricGazeResult | None = None  # phase-2 decision; None if no reference pixel was available at all
     iris_offset: float | None = None  # eye widths between the iris and where it'd sit looking at the camera; None without face landmarks
-    eyes_averted: bool = False  # head-only frame with iris_offset over the veto limit; geometric sees_robot/direct_contact forced False
+    eyes_averted: bool = False  # iris_offset over the veto limit: no direct_contact, whatever the angle
     eye_width_px: float | None = None  # widest eye in the head crop, px (MediaPipe landmarks); None without landmarks - diagnostic
     raw_iris_yaw_deg: float | None = None  # MobileGaze yaw this frame, before fixation/smoothing; None if it didn't run - diagnostic
 
@@ -82,6 +84,7 @@ class GazePipeline:
         max_yaw_gaze_deg: float = 45.0,
         max_eye_head_deg: float = 30.0,
         ear_min: float = 0.2,
+        dark_lens_max_ratio: float = 0.45,
         blur_min: float = 0.0,
         fixation_min_ms: float = 300.0,
         fixation_max_dev_deg: float = 4.0,
@@ -91,18 +94,18 @@ class GazePipeline:
         camera_height_m: float = 1.2,
         camera_pitch_deg: float = 0.0,
         robot_radius_m: float = 0.3,
-        theta_contact_deg: float = 12.0,
-        peripheral_buffer_deg: float = 5.0,
-        head_only_extra_deg: float = 35.0,
+        theta_contact_deg: float = 30.0,
+        peripheral_buffer_deg: float = 45.0,
+        head_only_extra_deg: float = 5.0,
         head_only_max_below_deg: float = 30.0,
-        head_only_max_total_deg: float = 45.0,
+        head_only_max_total_deg: float = 50.0,
         head_only_requires_face: bool = True,
         shoulder_width_prior_m: float = 0.40,
         person_height_prior_m: float = 1.70,
         camera_offset_right_m: float = 0.0,
         camera_offset_down_m: float = 0.0,
         camera_offset_forward_m: float = 0.0,
-        iris_veto_max_offset: float = 0.12,
+        iris_veto_max_offset: float = 0.05,
         iris_shift_per_yaw_deg: float = 0.0027,
         head_upscaler=None,
     ):
@@ -126,6 +129,7 @@ class GazePipeline:
             model_path=mediapipe_model_path,
             min_eye_px=min_eye_px * self._crop_scale,
             ear_min=ear_min,
+            dark_lens_max_ratio=dark_lens_max_ratio,
             blur_min=blur_min,
         )
         self.mp_min_head_px = mp_min_head_px
@@ -271,21 +275,23 @@ class GazePipeline:
             head_only_max_total_deg=self.head_only_max_total_deg,
         )
 
-    def _apply_iris_veto(
-        self, result: GazeTrackResult, iris_horiz_pos: float | None, head_yaw_deg: float
+    def _apply_eye_check(
+        self, result: GazeTrackResult, iris_horiz_pos: float | None, head_yaw_deg: float, eyes_readable: bool
     ) -> GazeTrackResult:
-        if iris_horiz_pos is None:
-            return result
-        # Looking at the camera with the head turned shifts the iris off-centre by this much.
-        expected_pos = 0.5 + self.iris_shift_per_yaw_deg * head_yaw_deg
-        result.iris_offset = abs(iris_horiz_pos - expected_pos)
-        # Applies to iris-sourced frames too: MobileGaze (Gaze360-trained) mostly follows the
-        # head and misses eyes-only glances away, which the landmark iris position does catch.
-        if result.iris_offset <= self.iris_veto_max_offset:
-            return result
-        result.eyes_averted = True
-        if result.geometric is not None:
-            result.geometric = replace(result.geometric, sees_robot=False, direct_contact=False)
+        """`direct_contact` stays only if the eyes passed every gate this
+        frame (`eyes_readable`: big enough, open, not behind dark lenses) and the iris sits where it
+        would looking at the camera. `sees_robot` is left alone: eyes turned
+        to a neighbour still have the robot in view."""
+        if iris_horiz_pos is not None:
+            # Looking at the camera with the head turned shifts the iris off-centre by this much.
+            expected_pos = 0.5 + self.iris_shift_per_yaw_deg * head_yaw_deg
+            result.iris_offset = abs(iris_horiz_pos - expected_pos)
+            # Applies to iris-sourced frames too: MobileGaze (Gaze360-trained) mostly follows the
+            # head and misses eyes-only glances away, which the landmark iris position does catch.
+            result.eyes_averted = result.iris_offset > self.iris_veto_max_offset
+        eyes_on_camera = eyes_readable and iris_horiz_pos is not None and not result.eyes_averted
+        if result.geometric is not None and not eyes_on_camera:
+            result.geometric = replace(result.geometric, direct_contact=False)
         return result
 
     def process_track(
@@ -331,9 +337,12 @@ class GazePipeline:
         if abs(head_yaw_deg) >= self.max_yaw_gaze_deg:
             fixation_tracker.update(None, timestamp_s)
             fused = head_only()
-            return GazeTrackResult(
-                fused.gaze_robot_deg, fused.source, False, False, "head turned away from gaze range",
-                geometric=geometric(fused),
+            return self._apply_eye_check(
+                GazeTrackResult(
+                    fused.gaze_robot_deg, fused.source, False, False, "head turned away from gaze range",
+                    geometric=geometric(fused),
+                ),
+                None, head_yaw_deg, eyes_readable=False,
             )
 
         head_crop, head_crop_bbox = extract_head_crop(
@@ -342,9 +351,12 @@ class GazePipeline:
         if head_crop is None:
             fixation_tracker.update(None, timestamp_s)
             fused = head_only()
-            return GazeTrackResult(
-                fused.gaze_robot_deg, fused.source, False, False, "head crop too small for MediaPipe",
-                geometric=geometric(fused),
+            return self._apply_eye_check(
+                GazeTrackResult(
+                    fused.gaze_robot_deg, fused.source, False, False, "head crop too small for MediaPipe",
+                    geometric=geometric(fused),
+                ),
+                None, head_yaw_deg, eyes_readable=False,
             )
 
         scale = self._crop_scale
@@ -360,13 +372,13 @@ class GazePipeline:
                 # head bent down, back of the head, occluded - the head pose
                 # isn't trustworthy enough for "looking" (unknown instead).
                 # R1 clip: 187 -> 121 false frames, every clip improves.
-                geo = dataclasses.replace(geo, sees_robot=False, direct_contact=False)
-            return self._apply_iris_veto(
+                geo = replace(geo, sees_robot=False, direct_contact=False)
+            return self._apply_eye_check(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, gate_result.reason,
                     geometric=geo, eye_width_px=eye_width_px,
                 ),
-                gate_result.iris_horiz_pos, head_yaw_deg,
+                gate_result.iris_horiz_pos, head_yaw_deg, eyes_readable=False,
             )
 
         face_bbox_crop = tuple(v / scale for v in gate_result.face_bbox_xyxy)
@@ -381,12 +393,12 @@ class GazePipeline:
         if gaze_result is None:
             fixation_tracker.update(None, timestamp_s)
             fused = head_only()
-            return self._apply_iris_veto(
+            return self._apply_eye_check(
                 GazeTrackResult(
                     fused.gaze_robot_deg, fused.source, False, False, "empty face crop",
                     geometric=geometric(fused), eye_width_px=eye_width_px,
                 ),
-                gate_result.iris_horiz_pos, head_yaw_deg,
+                gate_result.iris_horiz_pos, head_yaw_deg, eyes_readable=True,
             )
 
         iris_yaw_deg, iris_pitch_deg = gaze_result
@@ -418,7 +430,7 @@ class GazePipeline:
             fixation_state.is_fixating, self.max_eye_head_deg,
         )
         reason = "ok" if fused.source != SOURCE_HEAD else "iris not yet fixating or implausible vs head"
-        return self._apply_iris_veto(
+        return self._apply_eye_check(
             GazeTrackResult(
                 fused.gaze_robot_deg,
                 fused.source,
@@ -431,5 +443,5 @@ class GazePipeline:
                 eye_width_px=eye_width_px,
                 raw_iris_yaw_deg=iris_yaw_deg,
             ),
-            gate_result.iris_horiz_pos, head_yaw_deg,
+            gate_result.iris_horiz_pos, head_yaw_deg, eyes_readable=True,
         )

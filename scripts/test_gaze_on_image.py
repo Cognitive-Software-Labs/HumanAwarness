@@ -63,9 +63,9 @@ def main():
     )
     parser.add_argument("--camera-pitch-deg", type=float, default=0.0)
     parser.add_argument("--robot-radius-m", type=float, default=0.3)
-    parser.add_argument("--theta-contact-deg", type=float, default=12.0)
-    parser.add_argument("--peripheral-buffer-deg", type=float, default=5.0)
-    parser.add_argument("--head-only-extra-deg", type=float, default=35.0)
+    parser.add_argument("--theta-contact-deg", type=float, default=30.0)
+    parser.add_argument("--peripheral-buffer-deg", type=float, default=45.0)
+    parser.add_argument("--head-only-extra-deg", type=float, default=5.0)
     parser.add_argument(
         "--head-only-max-below-deg", type=float, default=30.0,
         help="head-only frames looking more than this below the robot (phone, table) never count as "

@@ -59,6 +59,7 @@ class GazeNode(Node):
         self.declare_parameter("max_yaw_gaze_deg", 45.0)
         self.declare_parameter("max_eye_head_deg", 30.0)
         self.declare_parameter("ear_min", 0.2)
+        self.declare_parameter("dark_lens_max_ratio", 0.45)
         self.declare_parameter("blur_min", 0.0)
         self.declare_parameter("fixation_min_ms", 300.0)
         self.declare_parameter("fixation_max_dev_deg", 4.0)
@@ -68,18 +69,18 @@ class GazeNode(Node):
         self.declare_parameter("camera_height_m", 1.2)
         self.declare_parameter("camera_pitch_deg", 0.0)
         self.declare_parameter("robot_radius_m", 0.3)
-        self.declare_parameter("theta_contact_deg", 12.0)
-        self.declare_parameter("peripheral_buffer_deg", 5.0)
-        self.declare_parameter("head_only_extra_deg", 35.0)
+        self.declare_parameter("theta_contact_deg", 30.0)
+        self.declare_parameter("peripheral_buffer_deg", 45.0)
+        self.declare_parameter("head_only_extra_deg", 5.0)
         self.declare_parameter("head_only_max_below_deg", 30.0)
-        self.declare_parameter("head_only_max_total_deg", 45.0)
+        self.declare_parameter("head_only_max_total_deg", 50.0)
         self.declare_parameter("head_only_requires_face", True)
         self.declare_parameter("shoulder_width_prior_m", 0.40)
         self.declare_parameter("person_height_prior_m", 1.70)
         self.declare_parameter("camera_offset_right_m", 0.0)
         self.declare_parameter("camera_offset_down_m", 0.0)
         self.declare_parameter("camera_offset_forward_m", 0.0)
-        self.declare_parameter("iris_veto_max_offset", 0.12)
+        self.declare_parameter("iris_veto_max_offset", 0.05)
         self.declare_parameter("iris_shift_per_yaw_deg", 0.0027)
 
         image_topic = self.get_parameter("image_topic").value
@@ -103,6 +104,7 @@ class GazeNode(Node):
             max_yaw_gaze_deg=self.get_parameter("max_yaw_gaze_deg").value,
             max_eye_head_deg=self.get_parameter("max_eye_head_deg").value,
             ear_min=self.get_parameter("ear_min").value,
+            dark_lens_max_ratio=self.get_parameter("dark_lens_max_ratio").value,
             blur_min=self.get_parameter("blur_min").value,
             fixation_min_ms=self.get_parameter("fixation_min_ms").value,
             fixation_max_dev_deg=self.get_parameter("fixation_max_dev_deg").value,

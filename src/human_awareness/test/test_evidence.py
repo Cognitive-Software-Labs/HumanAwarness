@@ -21,8 +21,8 @@ from human_awareness.awareness import (
 from human_awareness.fusion_weights import FUSION_WEIGHT_KEYS, load_fusion_weights, parse_fusion_weights
 from human_awareness.robot_motion import RobotMotion
 
-SEES_HEAD = AwarenessCue(True, SOURCE_HEAD)
-SEES_IRIS = AwarenessCue(True, SOURCE_IRIS)
+SEES_HEAD = AwarenessCue(True, SOURCE_HEAD, clear=True)
+SEES_IRIS = AwarenessCue(True, SOURCE_IRIS, clear=True)
 AWAY_HEAD = AwarenessCue(False, SOURCE_HEAD)
 AWAY_IRIS = AwarenessCue(False, SOURCE_IRIS)
 

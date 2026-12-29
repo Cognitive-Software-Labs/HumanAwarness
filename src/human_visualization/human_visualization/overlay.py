@@ -13,6 +13,7 @@ UNTRACKED_COLOR = (200, 200, 0)
 HEAD_CROP_COLOR = (255, 165, 0)
 FACE_CROP_COLOR = (255, 0, 255)
 LOOKING_COLOR = (0, 220, 0)
+IN_VIEW_COLOR = (0, 200, 230)
 NOT_LOOKING_COLOR = (0, 0, 230)
 NO_HEAD_POSE_COLOR = (160, 160, 160)
 AWARENESS_BAR_BG_COLOR = (90, 90, 90)
@@ -41,7 +42,8 @@ class PersonOverlay:
     head_crop_bbox: tuple[float, float, float, float] | None = None
     face_bbox: tuple[float, float, float, float] | None = None
     head_pose_valid: bool | None = None
-    is_looking: bool = False
+    is_looking: bool = False  # the robot is in their field of view
+    clear_look: bool = False  # ...and they are clearly looking straight at it
     eyes_averted: bool = False
     awareness: tuple[float, float] | None = None  # (value, confidence)
 
@@ -63,9 +65,9 @@ def draw_awareness(image, value: float, confidence: float, x: int, y: int) -> No
     cv2.rectangle(image, (bar_x, y - text_h), (bar_x + int(bar_w * value), y), color, -1)
 
 
-def looking_label(is_looking: bool, eyes_averted: bool) -> tuple[str, tuple[int, int, int]]:
+def looking_label(is_looking: bool, clear_look: bool, eyes_averted: bool) -> tuple[str, tuple[int, int, int]]:
     if is_looking:
-        return "LOOKING AT ROBOT", LOOKING_COLOR
+        return ("LOOKING AT ROBOT", LOOKING_COLOR) if clear_look else ("ROBOT IN VIEW", IN_VIEW_COLOR)
     return ("NOT LOOKING (eyes away)" if eyes_averted else "NOT LOOKING"), NOT_LOOKING_COLOR
 
 
@@ -105,7 +107,7 @@ def draw_person(image, person: PersonOverlay) -> None:
     if person.head_pose_valid is False:
         _put_label(image, "no head pose", x1, _row_y(y1, _HEAD_POSE_ROW_PX), 0.6, NO_HEAD_POSE_COLOR)
     elif person.head_pose_valid:
-        label, color = looking_label(person.is_looking, person.eyes_averted)
+        label, color = looking_label(person.is_looking, person.clear_look, person.eyes_averted)
         _put_label(image, label, x1, _row_y(y1, _LOOKING_ROW_PX), 0.7, color)
 
     if person.awareness is not None:

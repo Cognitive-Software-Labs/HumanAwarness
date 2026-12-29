@@ -19,7 +19,7 @@ def det(**overrides):
     fields = dict(
         track_id=3, state="ACTIVE", bbox_x=100.0, bbox_y=120.0, bbox_width=80.0, bbox_height=200.0,
         head_pose_valid=True, gaze_robot_deg=10.0, distance_method="ground_plane", sees_robot=True,
-        awareness_value=0.8, awareness_confidence=0.6,
+        direct_contact=False, awareness_value=0.8, awareness_confidence=0.6,
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -50,7 +50,8 @@ def test_overlay_carries_bbox_id_label_and_awareness():
     o = person_detection_to_overlay(det())
     assert o.bbox_xyxy == (100.0, 120.0, 180.0, 320.0)
     assert o.track_id == 3 and not o.predicted
-    assert o.head_pose_valid is True and o.is_looking
+    assert o.head_pose_valid is True and o.is_looking and not o.clear_look
+    assert person_detection_to_overlay(det(direct_contact=True)).clear_look
     assert o.awareness == (0.8, 0.6)
 
 
@@ -140,6 +141,7 @@ def test_labels_of_a_person_at_the_right_edge_stay_in_frame():
 
 
 def test_looking_label_text():
-    assert looking_label(True, False)[0] == "LOOKING AT ROBOT"
-    assert looking_label(False, True)[0] == "NOT LOOKING (eyes away)"
-    assert looking_label(False, False)[0] == "NOT LOOKING"
+    assert looking_label(True, True, False)[0] == "LOOKING AT ROBOT"
+    assert looking_label(True, False, True)[0] == "ROBOT IN VIEW"
+    assert looking_label(False, False, True)[0] == "NOT LOOKING (eyes away)"
+    assert looking_label(False, False, False)[0] == "NOT LOOKING"

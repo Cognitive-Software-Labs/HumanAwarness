@@ -110,12 +110,11 @@ def main():
     )
     parser.add_argument("--camera-pitch-deg", type=float, default=0.0)
     parser.add_argument("--robot-radius-m", type=float, default=0.3)
-    parser.add_argument("--theta-contact-deg", type=float, default=12.0)
-    parser.add_argument("--peripheral-buffer-deg", type=float, default=5.0)
+    parser.add_argument("--theta-contact-deg", type=float, default=30.0)
+    parser.add_argument("--peripheral-buffer-deg", type=float, default=45.0)
     parser.add_argument(
-        "--head-only-extra-deg", type=float, default=35.0,
-        help="widens sees_robot (not direct_contact) on head-only frames - see "
-        "docs/context/gaze.md's 'head_only_extra_deg raised from 10.0 to 35.0'",
+        "--head-only-extra-deg", type=float, default=5.0,
+        help="widens sees_robot (not direct_contact) on head-only frames, up to --head-only-max-total-deg",
     )
     parser.add_argument(
         "--head-upscaler", default=None,
@@ -150,7 +149,7 @@ def main():
         help="let head-only frames count as looking even when MediaPipe found no face (head_only_requires_face false)",
     )
     parser.add_argument(
-        "--head-only-max-total-deg", type=float, default=45.0,
+        "--head-only-max-total-deg", type=float, default=50.0,
         help="cap on the whole head-only allowance (cone + buffer + extra) - see human_gaze.yaml",
     )
     parser.add_argument(
@@ -166,8 +165,8 @@ def main():
     parser.add_argument("--camera-offset-down-m", type=float, default=0.0)
     parser.add_argument("--camera-offset-forward-m", type=float, default=0.0)
     parser.add_argument(
-        "--iris-veto-max-offset", type=float, default=0.12,
-        help="veto a 'looking' when the iris sits more than this many eye widths from where it "
+        "--iris-veto-max-offset", type=float, default=0.05,
+        help="no direct_contact (clear look) when the iris sits more than this many eye widths from where it "
         "would looking at the camera (>= 1.0 disables) - see docs/context/gaze.md",
     )
     parser.add_argument("--iris-shift-per-yaw-deg", type=float, default=0.0027)
@@ -182,6 +181,11 @@ def main():
     )
     parser.add_argument("--cue-max-age-s", type=float, default=0.5)
     parser.add_argument("--awareness-rise-time-s", type=float, default=0.5)
+    parser.add_argument(
+        "--awareness-view-rise-time-s", type=float, default=10.0,
+        help="slow rise while the robot is only in view (no clear look), toward --awareness-view-max",
+    )
+    parser.add_argument("--awareness-view-max", type=float, default=0.7)
     parser.add_argument("--awareness-confidence-time-s", type=float, default=2.0)
     parser.add_argument("--awareness-weight-iris", type=float, default=1.0)
     parser.add_argument("--awareness-weight-head", type=float, default=0.5)
@@ -239,6 +243,8 @@ def main():
         forget_delay_s=args.forget_delay_s,
         cue_max_age_s=args.cue_max_age_s,
         rise_time_s=args.awareness_rise_time_s,
+        view_rise_time_s=args.awareness_view_rise_time_s,
+        view_max_value=args.awareness_view_max,
         confidence_time_s=args.awareness_confidence_time_s,
         weight_iris=args.awareness_weight_iris,
         weight_head=args.awareness_weight_head,
@@ -396,8 +402,7 @@ def main():
             # strictly more accurate than the flat phase-1 threshold, which
             # is only a fallback for frames where phase 2 couldn't run at
             # all (no confident reference pixel/distance this frame).
-            # The veto already cleared sees_robot; this also covers the flat fallback.
-            is_looking = (sees_robot if has_geometric else gaze <= args.aware_threshold_deg) and not eyes_averted
+            is_looking = sees_robot if has_geometric else gaze <= args.aware_threshold_deg
             if is_looking:
                 looking_frames += 1
             if sees_robot:
@@ -408,13 +413,16 @@ def main():
                 eyes_averted_frames += 1
 
             overlay.is_looking = is_looking
+            overlay.clear_look = direct_contact
             overlay.eyes_averted = eyes_averted
 
             # Same rule as human_awareness.adapters.person_detection_to_cue:
             # only an ACTIVE track whose phase-2 decision actually ran. The
             # flat-threshold fallback above stays a display-only label.
             if t.state == ACTIVE and has_geometric:
-                awareness_cues[t.track_id] = AwarenessCue(sees_robot=sees_robot, source=source)
+                awareness_cues[t.track_id] = AwarenessCue(
+                    sees_robot=sees_robot, source=source, clear=sees_robot and direct_contact
+                )
                 awareness_cue_frames += 1
 
             pending_rows.append((t, overlay, {

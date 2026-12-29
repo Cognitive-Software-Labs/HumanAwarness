@@ -354,7 +354,7 @@ labeled frame where MediaPipe found a face - 893 of them):
   threshold 0.12): 248 of 317 head-pose false positives vetoed, 7 of 509 true
   "looking" frames wrongly vetoed - holds across these three people, not
   just in-sample.
-- **No extra eye-size floor.** It works from 8px eyes up; below 8px (17
+- **No extra eye-size floor for the veto.** It works from 8px eyes up; below 8px (17
   frames) it never fired. `mp_min_head_px` already keeps eyes at 7px or more
   on this footage.
 - **Applies on blink frames too.** Noisier there (3 of the 9 wrong vetoes
@@ -376,6 +376,10 @@ scored against all three people's labels):
 
 With the veto off the export is identical, row for row, to the run before
 it existed.
+
+Since 2026-12-29 the check no longer touches `sees_robot`: it only decides
+`direct_contact`, with a limit of 0.05 - see "Two levels: robot in view /
+clear look". The measurements below are from before that.
 
 ### Veto on iris-sourced frames (2026-11-16)
 
@@ -933,6 +937,68 @@ lower), "sustained blink + head below the robot" (catches nothing once
 the geometry is right), a 20° head-down limit (no gain once no-face is
 in; 15° costs phone recall).
 
+### Two levels: robot in view / clear look (2026-12-29)
+
+What counts as looking changed: people see a robot with their peripheral
+vision, so the head doesn't have to point at it. That alone should raise
+awareness only slowly; a fast rise is for a look that leaves no room for
+interpretation (`awareness.md`, "Two speeds"). The two existing outputs now
+carry exactly that:
+
+- **`sees_robot`: the robot is in their field of view.** Head direction
+  within 50° of the robot (`head_only_max_total_deg`; `peripheral_buffer_deg`
+  45 + `head_only_extra_deg` 5 fill it), not aimed more than 30° below it
+  (phone, table), and not a big head crop without a face. Eyes turned to a neighbour,
+  or too small to read, no longer clear it.
+- **`direct_contact`: a clear look.** Angle within `theta_contact_deg` (30°),
+  eyes that passed every MediaPipe gate this frame (at least `min_eye_px`,
+  open) and the iris within `iris_veto_max_offset` (0.05 eye widths) of where
+  it sits looking at the camera. Before, a head within 12° was enough.
+
+**Labels**: the 11 phone clips relabeled by eye, blind, 41 people, 15,609
+person-frames: `clear`, `in_view` (gaze within about 45° sideways / 30° up or
+down of the camera), `not_looking`, `unsure`. They and their rules are in
+`test_output/claude_labels/peripheral/` (local, git-ignored).
+
+| 11 phone clips | precision | recall |
+|---|---|---|
+| looking (`clear` + `in_view`), before (45° cap, 0.12 veto) | 95.4 | 64.2 |
+| looking, now | 93.1 | 87.2 |
+| clear look, before (old `direct_contact`) | 44.5 | 41.7 |
+| clear look, now | 95.6 | 44.7 |
+
+- Clear-look scores leave out frames an earlier labeling pass called "looking
+  at the robot" but this one wouldn't call unmistakable (1,642 samples):
+  neither a hit nor a mistake.
+- Scored where the pipeline tracked the labeled person. Counting the 183 look
+  frames where it didn't as misses, recall for looking is 84.5 (62.2 before).
+- Head-angle cap sweep (precision / recall): 45° 93.5 / 79.7, 50° 92.5 /
+  87.4, 55° 89.4 / 92.2.
+- **Clear looks are missed on small eyes**: none found on `1010_c` (6 px eyes)
+  and `1117_03`; with a lower eye floor precision drops (10 px: 75%). In the
+  two R1 recordings the median eye is only ~11 px wide, mostly under the
+  12 px floor, so there most looks will count as "in view" only.
+- **Sunglasses are never a clear look.** MediaPipe guesses an iris behind dark
+  lenses, which gave 31 of the then 49 wrong clear looks (precision 88.9), all
+  one person in `1117_04`. The gate now compares the skin just under each eye,
+  which glasses cover, with the cheek below it, and calls the eyes hidden when
+  the darker side is under `dark_lens_max_ratio` (0.45). Bare eyes and clear
+  glasses measure ~0.6-1, dark lenses ~0.2-0.4. The darker side is used, not
+  the average, because mirrored lenses can reflect something bright on the
+  other. At clear-look eye sizes it caught 65 of 65 dark-lens faces and 0 of
+  1,330 others; a second person in sunglasses, not used to pick the limit, was
+  caught in 99% of 289 faces (eyes 8 px or wider). Replayed, only those 31
+  frames changed. `sees_robot` is unaffected. Lightly tinted lenses that leave
+  the skin visible aren't caught, and none were in the clips.
+- **Side-eye**: heads turned past 50° with the eyes on the camera stay missed
+  (`1117_06`, recall 56%).
+- Limits picked and scored on the same clips; the R1 recordings weren't
+  relabeled with this definition.
+- Tried for a day and replaced (2026-12-28): clearing `sees_robot` when the
+  face was too small to check the eyes, plus a 0.08 veto. It suited the older
+  "looking *at* the robot" definition (precision 59.0 -> 81.8, recall 81.2 ->
+  71.7) but finds only 41% of looks under this one.
+
 ### Head-crop upscaling: tried, kept off (2026-12-14)
 
 Question: the R1's eyes are ~11 px wide at 4-5 m (p10-p90 9-12.5 px on
@@ -1025,19 +1091,20 @@ kind of diagnosis (`GazeTrackResult.eye_width_px` / `.raw_iris_yaw_deg`).
 | `max_yaw_gaze_deg` | 45.0 | head turned more than this (B1's own yaw) - skip gaze entirely, eyes aren't usable |
 | `max_eye_head_deg` | 30.0 | iris yaw vs. head yaw disagreement beyond this - discard the iris reading, not partially trust it |
 | `ear_min` | 0.2 | eye-aspect-ratio floor (Soukupova & Cech 2016) - below this, treated as a blink/closed eye |
+| `dark_lens_max_ratio` | 0.45 | skin under the eye darker than this fraction of the cheek (darker side): eyes hidden behind dark lenses, never `direct_contact`; 0 disables - see "Two levels: robot in view / clear look" |
 | `blur_min` | 0.0 (placeholder) | Laplacian-variance floor on the eye region - design doc says "calibrated," not yet measured against real footage; 0.0 effectively disables this gate until it is |
 | `fixation_min_ms` | 300.0 | minimum dwell time before a gaze direction counts as a real fixation |
 | `fixation_max_dev_deg` | 4.0 | max angle drift still considered the same ongoing fixation |
 | `blink_gap_max_ms` | 300.0 | a gap this short (a blink, one bad gating frame) doesn't reset an ongoing fixation |
 | `one_euro_min_cutoff` | 1.0 | One Euro filter: smoothing strength while nearly still |
 | `one_euro_beta` | 0.3 | One Euro filter: how much real movement speed cuts through the smoothing |
-| `theta_contact_deg` | 12.0 | `direct_contact`'s strict, distance-independent angle allowance |
-| `peripheral_buffer_deg` | 5.0 | degrees of slack added to the robot's own cone for `sees_robot` |
-| `head_only_extra_deg` | 35.0 | extra `sees_robot` slack when the fused source this frame is head-only, not iris - design doc's 15.0, lowered to 10.0 by eye, then raised to 35.0 against labeled footage (~48 degrees total, the eye-rotation limit), see "Empirical validation" |
+| `theta_contact_deg` | 30.0 | `direct_contact` (clear look): max angle to the robot, on top of readable, centred eyes - see "Two levels: robot in view / clear look" |
+| `peripheral_buffer_deg` | 45.0 | `sees_robot`: peripheral vision added to the robot's own cone - see "Two levels: robot in view / clear look" |
+| `head_only_extra_deg` | 5.0 | extra `sees_robot` slack for head pose noise when the fused source is head-only, up to `head_only_max_total_deg` (50.0) - see "Two levels: robot in view / clear look" |
 | `head_only_max_below_deg` | 30.0 | a head-only frame looking more than this below the robot (phone, table, hands) never counts as `sees_robot`; iris frames aren't limited - see "Empirical validation: R1 footage" |
 | `shoulder_width_prior_m` | 0.40 | distance-estimator fallback tier 2: assumed real shoulder width |
 | `person_height_prior_m` | 1.70 | distance-estimator fallback tier 3 (last resort): assumed real person height |
-| `iris_veto_max_offset` | 0.12 | on any frame with face landmarks, an iris more than this many eye widths from where it'd sit looking at the camera vetoes `sees_robot`/`direct_contact`; >= 1.0 disables - see "Iris-position veto" |
+| `iris_veto_max_offset` | 0.05 | iris further than this many eye widths from where it'd sit looking at the camera: `eyes_averted`, never `direct_contact`; `sees_robot` unaffected; >= 1.0 disables - see "Two levels: robot in view / clear look" |
 | `iris_shift_per_yaw_deg` | 0.0027 | how far (in eye widths) the iris sits off-centre per degree of head yaw while still looking at the camera |
 | `camera_hfov_deg` | 70.0 | pinhole fallback, used only while no camera_info / `camera_info_file` is available (keep equal to `head_pose_node`'s) |
 | `camera_info_topic` | `""` = the `camera_info` next to `image_topic` (after remapping) | `sensor_msgs/CameraInfo` with the lens' K and distortion; not in the yaml, so `full_pipeline.launch.py camera_info_topic:=` can set it |

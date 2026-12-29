@@ -41,6 +41,9 @@ _LEFT_EYE_IRIS_CENTER = 473
 # 6-point EAR sets (Soukupova & Cech 2016 style): [outer, upper1, upper2, inner, lower1, lower2].
 _RIGHT_EYE_EAR = (33, 160, 158, 133, 153, 144)
 _LEFT_EYE_EAR = (362, 385, 387, 263, 373, 380)
+# Skin just under each eye, which any glasses cover, and the cheek below it, which they don't.
+_UNDER_EYES = ((228, 229, 230, 231, 232), (448, 449, 450, 451, 452))
+_CHEEKS = ((50, 205, 187, 36, 101), (280, 425, 411, 266, 330))
 
 
 def _default_cache_path() -> Path:
@@ -90,6 +93,22 @@ def _iris_position_between_corners(
     return ((iris[0] - left_x) * dx + (iris[1] - left_y) * dy) / length_sq
 
 
+def _under_eye_brightness(gray: np.ndarray, points: list[tuple[float, float]]) -> float:
+    """Brightness just under the eye as a fraction of the cheek below it, for
+    the darker side: ~0.6-1 for bare eyes and clear glasses, ~0.2-0.4 behind
+    dark lenses. The darker side, because a mirrored lens can reflect
+    something bright on the other one; each side against its own cheek, so a
+    face lit from one side doesn't count as dark."""
+    h, w = gray.shape[:2]
+
+    def brightness(indices: tuple[int, ...]) -> float:
+        return float(np.median([
+            gray[min(h - 1, max(0, int(points[i][1]))), min(w - 1, max(0, int(points[i][0])))] for i in indices
+        ]))
+
+    return min(brightness(eye) / max(1.0, brightness(cheek)) for eye, cheek in zip(_UNDER_EYES, _CHEEKS))
+
+
 NO_FACE = "no face"  # the one reason gaze_pipeline branches on (head_only_requires_face)
 
 
@@ -105,7 +124,7 @@ class EyeGazeGateResult:
     ear: float = 0.0
     blur_score: float = 0.0
     # Mean of both eyes' _iris_position_between_corners. Set whenever landmarks exist,
-    # even if gating failed - the iris-position veto works below min_eye_px.
+    # even if gating failed - except behind dark lenses, where the landmarks are a guess.
     iris_horiz_pos: float | None = None
 
 
@@ -117,6 +136,7 @@ class MediaPipeGate:
         min_eye_px: float = 12.0,
         ear_min: float = 0.2,
         blur_min: float = 0.0,
+        dark_lens_max_ratio: float = 0.45,
     ):
         resolved_path = _ensure_model(model_path)
         base_options = mp_python.BaseOptions(model_asset_path=resolved_path)
@@ -129,6 +149,7 @@ class MediaPipeGate:
         self.min_eye_px = min_eye_px
         self.ear_min = ear_min
         self.blur_min = blur_min
+        self.dark_lens_max_ratio = dark_lens_max_ratio
 
     def process(self, head_crop_bgr: np.ndarray) -> EyeGazeGateResult:
         """Runs Face Landmarker on `head_crop_bgr` and applies every gate
@@ -181,8 +202,12 @@ class MediaPipeGate:
             else 0.0
         )
 
+        gray = cv2.GaussianBlur(cv2.cvtColor(head_crop_bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
         if eye_width_px < self.min_eye_px:
             reason = "eyes too small"
+        elif _under_eye_brightness(gray, list(zip(xs, ys))) < self.dark_lens_max_ratio:
+            reason = "eyes hidden (dark lenses)"
+            iris_horiz_pos = None
         elif ear < self.ear_min:
             reason = "eyes closed (blink)"
         elif blur_score < self.blur_min:
